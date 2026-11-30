@@ -516,6 +516,9 @@ def children_sql(db):
             lambda prefix: (prefix, prefix_upper(prefix), len(prefix) + 1))
 
 
+TIMEOUT_KEEP_DAYS = 2   # 시간 초과(timeout) 기록을 남겨 둘 날 수
+
+
 class Store:
     def __init__(self, path):
         self.path = path
@@ -721,8 +724,11 @@ class Store:
 
     def cleanup(self, days):
         cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+        # 시간 초과 기록은 TIMEOUT_KEEP_DAYS일만 (하루 수천 건씩 쌓여 DB가 커지고 상태 화면 집계가 무거워짐)
+        t_cut = (datetime.now() - timedelta(days=min(days, TIMEOUT_KEEP_DAYS))).isoformat(timespec="seconds")
         with self.db:
-            self.db.execute("DELETE FROM event WHERE status IN ('done','skipped','timeout') AND created<?", (cutoff,))
+            self.db.execute("DELETE FROM event WHERE status IN ('done','skipped') AND created<?", (cutoff,))
+            self.db.execute("DELETE FROM event WHERE status='timeout' AND created<?", (t_cut,))
             # 끝내 실패한 기록은 보관 기간의 두 배까지 남겨 두고 정리 (대기 중인 기록은 지우지 않음)
             old = (datetime.now() - timedelta(days=days * 2)).isoformat(timespec="seconds")
             self.db.execute("DELETE FROM event WHERE status='failed' AND created<?", (old,))

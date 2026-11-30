@@ -40,6 +40,32 @@ def plex_meta_put(*_args, **_kwargs):   # plex_to_tg가 부른다 (KEEP_PLEX_MET
     return None
 
 
+NO_GZIP_OVER = 16 * 1024   # 이보다 큰 요청은 gzip을 시도하지 않는다 (파일 조각 512KB 등)
+
+
+def skip_gzip_for_big_requests():
+    """Telethon은 512바이트가 넘는 요청을 모두 gzip(9단계)으로 압축해 보고 작아질 때만 보낸다.
+    올리는 파일 조각(512KB, 영상·압축 파일)은 압축해도 거의 안 작아져서 매번 버려지는데, 조각마다 십수~수십 ms씩
+    CPU를 쓴다 (업로드 중 프로세스 CPU의 대부분). 큰 요청은 압축하지 않고 그대로 보낸다 (gzip은 선택이라 서버는 둘 다 받음)."""
+    try:
+        from telethon.tl.core.gzippacked import GzipPacked
+    except ImportError:
+        return False
+    orig = GzipPacked.__dict__.get("gzip_if_smaller")
+    orig = getattr(orig, "__func__", orig)
+    if getattr(orig, "_skip_big", False):
+        return True
+
+    def gzip_if_smaller(content_related, data):
+        if len(data) > NO_GZIP_OVER:
+            return data
+        return orig(content_related, data)
+    gzip_if_smaller._skip_big = True
+    GzipPacked.gzip_if_smaller = staticmethod(gzip_if_smaller)
+    return True
+
+
+
 def fast_crypto():
     try:
         import cryptg  # noqa: F401
@@ -214,6 +240,7 @@ class TelegramAccount:
                 os.makedirs(compat.DATA_DIR, exist_ok=True)
                 # 연결 다시 시도: 4번 x 15초 (다른 계정이 올리느라 회선이 바쁠 때 2번 x 10초로는 끊김 - 화면의 상태 확인은 따로 8초까지만)
                 # base_logger: 계정별 로거 - Telethon이 혼자 기다린 업로드 제한(flood wait)을 계정마다 센다 (tgup/throttle.py)
+                skip_gzip_for_big_requests()
                 self.client = TelegramClient(self.session_path, int(conf["api_id"]), conf["api_hash"], receive_updates=False,
                                              connection_retries=4, timeout=15, base_logger=throttle.logger_name(self.id),
                                              **client_proxy_args(proxy))
