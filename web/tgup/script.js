@@ -889,6 +889,10 @@
                 ...opts.telegram.map((t) => opt(t.id, t.name, !r.tg_auto && (r.tg || 'tg') === t.id)),
                 ...(r.tg && !accIds.includes(r.tg) ? [opt(r.tg, `${r.tg} (로그인 안 됨)`, true)] : []));
             const burnIn = h('input', { type: 'checkbox', checked: r.burn_subs !== false });
+            // 구글 드라이브에서 바로 재생되는 영상(MP4·H.264)은 올리지 않기 - 그 밖의 영상만 인코딩해 올림 (YMPlayer 드라이브에서 바로 재생)
+            const cloudIn = h('input', { type: 'checkbox', checked: !!r.skip_cloud });
+            const cloudRow = h('label', { class: 'check', title: 'MP4(H.264 8비트, 소리 AAC·MP3)는 YMPlayer의 [드라이브에서 바로 재생]으로 보면 되니 인코딩·업로드를 건너뜁니다. 파일 골라 보내기는 이 설정과 상관없이 올립니다.' },
+                cloudIn, ' 드라이브에서 바로 재생되는 영상(MP4·H.264)은 올리지 않음 - 그 밖의 영상만 인코딩해 올림');
             const minIn = h('input', { class: 'input mirror-days', type: 'number', min: '0', max: '525600', step: '10',
                 value: String(r.wait_min ?? (r.wait_hours !== undefined ? r.wait_hours * 60 : 720)) });
             // 같이 올릴 다른 계정 (놀고 있는 계정이 가져가고, 한 계정에 문제가 생기면 다른 계정이 이어 올림)
@@ -988,6 +992,7 @@
                 syncMode();
                 test.classList.toggle('hidden', yt);
                 existRow.classList.toggle('hidden', !music);
+                cloudRow.classList.toggle('hidden', music || yt);   // (Plex·폴더 영상 규칙만)
                 plexField.classList.toggle('hidden', folder || yt);
                 folderField.classList.toggle('hidden', !folder);
                 capHint.textContent = yt ? '{name} 영상 제목(X는 글 첫 줄) · {uploader} 유튜브 채널(X는 작성자) · {date} 올린 날 · {url} 주소 · {summary} 설명'
@@ -1029,11 +1034,11 @@
             modeWait.addEventListener('change', syncMode);
             const capRow = field('캡션', capIn, ' ');
             const capHint = capRow.querySelector('.field-hint') || capRow.appendChild(h('p', { class: 'field-hint' }));
-            videoOnly.push(heightRow, capRow);
+            videoOnly.push(heightRow, capRow, cloudRow);
             const card = h('div', { class: 'mirror-rule' },
                 h('div', { class: 'toolbar' }, h('label', { class: 'check' }, enabledIn, ' 켜기'), kindSel),
                 h('div', { class: 'row-2 mirror-pick' }, plexField, folderField, field('올릴 텔레그램 계정 · 채널', h('div', { class: 'toolbar' }, opts.telegram.length > 1 || (r.tg && r.tg !== 'tg') ? accSel : null, chSel))),
-                musicNote, ytNote, existRow, heightRow,
+                musicNote, ytNote, existRow, heightRow, cloudRow,
                 altField, relayField,
                 modeRow, capRow,
                 h('div', { class: 'toolbar' }, test, del));
@@ -1044,7 +1049,7 @@
                     height: Number(heightSel.value), plex, section, section_title: ((plexSel.selectedOptions[0] || {}).dataset || {}).name || '',
                     tg: baseAcc(), tg_auto: accSel.value === 'auto', channel: chSel.value, channel_title: ((chSel.selectedOptions[0] || {}).dataset || {}).name || '', caption: capIn.value,
                     wait_subs: modeWait.checked, wait_min: Math.max(0, Math.round(Number(minIn.value) || 0)),
-                    burn_subs: burnIn.checked,
+                    burn_subs: burnIn.checked, skip_cloud: cloudIn.checked,
                     tg_alt: Object.entries(altChecks).filter(([, c]) => c.checked).map(([k]) => k), upload_existing: existIn.checked,
                     relay_channels: Object.entries(relayChecks).filter(([, x]) => x.c.checked).map(([k]) => k),
                     relay_titles: Object.fromEntries(Object.entries(relayChecks).filter(([, x]) => x.c.checked).map(([k, x]) => [k, x.title])) };
