@@ -71,9 +71,14 @@
       items: [
         { tab: 'events', label: '변경 기록', icon: 'list-check' },
         { tab: 'setup', label: '감시 설정', icon: 'sliders' },
-        { tab: 'plex', label: 'Plex 설정', icon: 'film' },  // 늘 보인다 - Plex 스캔을 켜고 끄는 것은 이 화면에서 (GDWPLX_ENABLED)
         { tab: 'schedule', label: '스캔 일정', icon: 'calendar-days' },
         { tab: 'log', label: '로그', icon: 'terminal' }
+      ] },
+    // Plex 스캔: 드라이브 변경 감시 화면(watch)의 Plex 설정 탭을 따로 떼어 낸 메뉴 (page: 같은 화면을 쓰는 모듈).
+    // 사이드 메뉴에는 기본으로 안 보임 (설정 > 메뉴에서 보이게) - 감시 화면 위쪽 탭 막대의 [Plex 설정]으로도 간다
+    { id: 'gdwplex', page: 'gdw', title: 'Plex 스캔', icon: 'film', href: 'watch', tabsSel: '.gdw-tabs',
+      items: [
+        { tab: 'plex', label: 'Plex 설정', icon: 'film' }  // Plex 스캔을 켜고 끄는 것도 이 화면에서 (GDWPLX_ENABLED)
       ] },
     // 텔레그램 자동 올리기 (Plex·rclone 드라이브 -> 텔레그램 채널, YMPlayer의 설정 > 자동 올리기와 같은 기능)
     { id: 'tgup', title: '텔레그램 자동 올리기', icon: 'cloud-arrow-up', href: 'tgup', tabsSel: '.tgup-tabs',
@@ -113,8 +118,12 @@
     { id: 'teal', label: '청록', color: '#14b8a6' }
   ];
   var THEME_KEY = 'bo_theme', OPEN_KEY = 'bo_nav_open', NAV_KEY = 'bo_nav_order';
+  // 사이드 메뉴에 기본으로 안 보이는 묶음 (설정 > 메뉴의 [사이드 메뉴에 보이기]로 켬). .env MENU_HIDDEN(기본 brunch)도 같은 뜻
+  var DEFAULT_HIDDEN = ['gdwplex'];
+  function pageOf(m) { return m.page || m.id; }   // 그 묶음이 쓰는 화면(모듈) - Plex 스캔은 드라이브 변경 감시 화면
   var root = document.documentElement;
   var current = document.body.getAttribute('data-module');
+  function onPage(m) { return pageOf(m) === current; }
   var mod = MENU.filter(function (m) { return m.id === current; })[0];
 
   function storeGet(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
@@ -492,14 +501,24 @@
     }
     function draw() {
       while (box.firstChild) box.removeChild(box.firstChild);
-      box.appendChild(h('p', { class: 'muted', text: '왼쪽 메뉴의 순서입니다. 모든 브라우저에 똑같이 적용됩니다. 꺼진 모듈은 보이지 않습니다.' }));
-      var mods = orderedMenu().filter(function (m) { return info[m.id] !== false; });
+      box.appendChild(h('p', { class: 'muted', text: '왼쪽 메뉴의 순서와 보이기입니다. 모든 브라우저에 똑같이 적용됩니다. 꺼진 모듈은 보이지 않습니다. ' +
+        '[사이드 메뉴에 보이기]를 끈 묶음도 기능은 그대로입니다 (Plex 스캔은 드라이브 변경 감시 화면의 [Plex 설정] 탭으로도 갑니다).' }));
+      var mods = orderedMenu().filter(function (m) { return info[pageOf(m)] !== false; });
       var groupIds = mods.map(function (m) { return m.id; });
       mods.forEach(function (m, gi) {
         var tabs = orderedItems(m).map(function (it) { return it.tab; });
-        var card = h('div', { class: 'nav-order-group' }, [
+        var showChk = h('input', { type: 'checkbox', 'aria-label': m.title + ' 사이드 메뉴에 보이기' });
+        showChk.checked = shownInNav(m.id);
+        showChk.addEventListener('change', function () {
+          navOrder.visible = Object.assign({}, navOrder.visible || {});
+          navOrder.visible[m.id] = showChk.checked;
+          applyVisibility();
+          save();
+        });
+        var card = h('div', { class: 'nav-order-group' + (showChk.checked ? '' : ' nav-order-off') }, [
           h('div', { class: 'about-row nav-order-head' }, [h('b', { text: m.title }),
-            arrows(groupIds, gi, function (l) { navOrder.groups = l; }, m.title)])]);
+            h('span', { class: 'row-actions' }, [h('label', { class: 'nav-show', title: '사이드 메뉴에 보이기' }, [showChk, h('span', { text: '사이드 메뉴에 보이기' })]),
+              arrows(groupIds, gi, function (l) { navOrder.groups = l; }, m.title)])])]);
         orderedItems(m).forEach(function (it, ii) {
           if (it.needs && info[it.needs] === false) return;   // 설정으로 꺼진 하위 메뉴
           card.appendChild(h('div', { class: 'nav-order-item' }, [h('span', { text: it.label }),
@@ -508,7 +527,7 @@
         box.appendChild(card);
       });
       box.appendChild(h('div', { class: 'user-add' }, [h('button', { type: 'button', class: 'btn', text: '기본 순서로', onclick: function () {
-        navOrder = { groups: [], items: {} };
+        navOrder = { groups: [], items: {}, visible: navOrder.visible || {} };   // (보이기는 그대로)
         save();
       } })]));
     }
@@ -676,15 +695,29 @@
   var brandName = h('span', { class: 'brand-name', title: 'BookOasisAssistant' });
   brandName.innerHTML = BRAND_HTML;
   var crumbTab = h('b', { text: '' });
+  var crumbMod = h('span', { text: mod ? mod.title : '' });
   var top = h('header', { class: 'topbar' }, [
     h('button', { type: 'button', class: 'icon-btn menu-btn', title: '메뉴', 'aria-label': '메뉴',
       onclick: function () { document.body.classList.toggle('nav-open'); } }, [icon('bars')]),
     h('a', { class: 'brand', href: './' }, [mark, brandName]),
-    h('div', { class: 'crumbs' }, [h('span', { text: mod ? mod.title : '' }), h('span', { class: 'sep', text: '›' }), crumbTab])
+    h('div', { class: 'crumbs' }, [crumbMod, h('span', { class: 'sep', text: '›' }), crumbTab])
   ]);
 
   // ── 메뉴 순서 (설정 > 메뉴). 서버 값(ui_prefs.json의 nav)을 브라우저에도 적어 두어 다음에 열 때 바로 그 순서로 그린다 ──
-  var navOrder = (function () { var n = readJSON(NAV_KEY); return { groups: n.groups || [], items: n.items || {} }; })();
+  var navOrder = (function () { var n = readJSON(NAV_KEY); return { groups: n.groups || [], items: n.items || {}, visible: n.visible || {} }; })();
+  var hiddenMenus = [];   // 서버(/api/modules)가 알려 준 .env MENU_HIDDEN
+  /** 사이드 메뉴에 보일까: 설정 > 메뉴에서 정한 것 > .env MENU_HIDDEN > 기본 숨김(DEFAULT_HIDDEN) */
+  function shownInNav(id) {
+    if (navOrder.visible && Object.prototype.hasOwnProperty.call(navOrder.visible, id)) return !!navOrder.visible[id];
+    return hiddenMenus.indexOf(id) < 0 && DEFAULT_HIDDEN.indexOf(id) < 0;
+  }
+  function applyVisibility() {
+    groups.forEach(function (g) {
+      var id = g.getAttribute('data-module');
+      var m = MENU.filter(function (x) { return x.id === id; })[0];
+      g.hidden = !info[pageOf(m)] || !shownInNav(id);
+    });
+  }
   function byOrder(list, order, key) {  // order에 있는 것은 그 순서로 앞에, 없는 것(새 메뉴)은 원래 순서대로 뒤에
     var rank = {};
     (order || []).forEach(function (id, i) { rank[id] = i; });
@@ -725,9 +758,9 @@
     return span;
   }
   function addItem(m, it) {
-    var link = h('a', { class: 'nav-link', href: m.href + '#' + it.tab, 'data-tab': it.tab, 'data-module': m.id },
+    var link = h('a', { class: 'nav-link', href: m.href + '#' + it.tab, 'data-tab': it.tab, 'data-module': m.id, 'data-page': pageOf(m) },
       [it.fa ? faIcon(it.fa) : icon(it.icon), h('span', { text: it.label })]);
-    if (m.id === current) {
+    if (onPage(m)) {
       link.addEventListener('click', function (ev) {
         if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;  // 새 탭으로 열기는 그대로
         if (openTab(it.tab)) ev.preventDefault();
@@ -737,6 +770,7 @@
   }
   orderedMenu().forEach(function (m) {
     var group = h('div', { class: 'nav-group', 'data-module': m.id });
+    group.hidden = !shownInNav(m.id);   // (기본으로 숨긴 묶음은 처음부터 - 서버 답을 받으면 applyVisibility가 다시)
     var head = h('button', { type: 'button', class: 'nav-head nav-toggle', title: m.title + ' 메뉴 펼치기/접기',
       onclick: function () { openGroup(group.classList.contains('collapsed') ? m.id : null); } },
       [h('span', { text: m.title }), icon('chevron-down', 'nav-chevron')]);
@@ -776,12 +810,24 @@
   document.body.appendChild(main);
 
   // ── 선택 표시: 탭이 바뀌면(화면 안의 다른 버튼으로 바뀐 경우 포함) 메뉴와 위쪽 위치도 따라간다 ──
+  var activeGroup = current;
   function syncActive() {
     var tab = activeTab();
-    nav.querySelectorAll('.nav-link[data-module="' + current + '"]').forEach(function (a) {
+    nav.querySelectorAll('.nav-link[data-page="' + current + '"]').forEach(function (a) {
       var on = a.getAttribute('data-tab') === tab;
       a.classList.toggle('active', on);
-      if (on) { a.setAttribute('aria-current', 'page'); crumbTab.textContent = a.textContent; } else a.removeAttribute('aria-current');
+      if (on) {
+        a.setAttribute('aria-current', 'page');
+        crumbTab.textContent = a.textContent;
+        var gm = MENU.filter(function (x) { return x.id === a.getAttribute('data-module'); })[0];
+        if (gm) crumbMod.textContent = gm.title;   // (Plex 스캔 탭이면 위쪽 위치도 Plex 스캔)
+        // 같은 화면의 다른 묶음(드라이브 변경 감시 <-> Plex 스캔)으로 옮겨 갔으면 그 묶음을 펼친다
+        if (gm && gm.id !== activeGroup) {
+          activeGroup = gm.id;
+          var gEl = a.closest('.nav-group');
+          if (gEl && !gEl.hidden && gEl.classList.contains('collapsed')) openGroup(gm.id);
+        }
+      } else a.removeAttribute('aria-current');
     });
   }
   var bar = tabBar();
@@ -799,8 +845,7 @@
 
   // 켜진 모듈·버전·로그인 이름 (서버의 /api/modules)
   fetch('api/modules', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (m) {
-    var hiddenMenus = m.hidden_menus || [];   // 켜져 있어도 사이드바에서만 숨김 (.env MENU_HIDDEN, 기본 brunch)
-    groups.forEach(function (g) { var id = g.getAttribute('data-module'); g.hidden = !m[id] || hiddenMenus.indexOf(id) >= 0; });
+    hiddenMenus = m.hidden_menus || [];   // 켜져 있어도 사이드바에서만 숨김 (.env MENU_HIDDEN, 기본 brunch)
     var miniMenu = MENU.filter(function (x) { return x.id === 'mini'; })[0];
     (m.games || []).forEach(function (g) {
       var it = { tab: g.id, label: g.name, fa: g.icon };
@@ -809,17 +854,18 @@
     });
     info = m;
     if (m.ui) setDefaults(m.ui);
-    if (m.ui && m.ui.nav) {  // 다른 브라우저에서 바꾼 순서
-      navOrder = { groups: m.ui.nav.groups || [], items: m.ui.nav.items || {} };
+    if (m.ui && m.ui.nav) {  // 다른 브라우저에서 바꾼 순서·보이기
+      navOrder = { groups: m.ui.nav.groups || [], items: m.ui.nav.items || {}, visible: m.ui.nav.visible || {} };
       storeSet(NAV_KEY, JSON.stringify(navOrder));
     }
+    applyVisibility();
     // 설정으로 꺼진 하위 메뉴 숨기기 (needs: /api/modules의 키 - 예: Plex 설정은 gdwplx)
     MENU.forEach(function (g) {
       (g.items || []).forEach(function (it) {
         if (!it.needs || m[it.needs]) return;
         var link = g.itemsEl && g.itemsEl.querySelector('.nav-link[data-tab="' + CSS.escape(it.tab) + '"]');
         if (link) link.hidden = true;
-        if (g.id === current) {
+        if (onPage(g)) {
           var btn = tabButton(it.tab);
           if (btn) {
             btn.hidden = true;

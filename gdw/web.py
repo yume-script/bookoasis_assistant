@@ -88,8 +88,15 @@ def _clean_nav(raw):
         return out[:200]
     raw = raw if isinstance(raw, dict) else {}
     items = raw.get("items") if isinstance(raw.get("items"), dict) else {}
-    return {"groups": [g for g in ids(raw.get("groups")) if g in ("gdw", "wtm", "mini")],
-            "items": {k: ids(v) for k, v in items.items() if k in ("gdw", "wtm", "mini")}}
+    visible = raw.get("visible") if isinstance(raw.get("visible"), dict) else {}
+    return {"groups": [g for g in ids(raw.get("groups")) if g in NAV_GROUPS],
+            "items": {k: ids(v) for k, v in items.items() if k in NAV_GROUPS},
+            # 사이드 메뉴에 보이기 (설정 > 메뉴) - 없는 묶음은 화면이 기본값(.env MENU_HIDDEN, Plex 스캔은 숨김)으로
+            "visible": {k: bool(v) for k, v in visible.items() if k in NAV_GROUPS}}
+
+
+# 사이드 메뉴 묶음 (web/shell.js MENU의 id) - gdwplex: 드라이브 변경 감시 화면의 Plex 설정을 떼어 낸 묶음
+NAV_GROUPS = ("wtm", "gdw", "gdwplex", "tgup", "brunch", "mini", "lib3d")
 
 
 def module_versions():
