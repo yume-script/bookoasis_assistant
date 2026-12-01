@@ -3273,10 +3273,21 @@ class Worker:
                                       cpu_total=round(cpu, 1))
         except Exception:
             pass
+        # 상태(self.state)는 처리 스레드가 쓰는 중에도 이 스레드(beat)가 저장한다 -> 도는 중에 바뀌면 RuntimeError
+        # ("dictionary changed size during iteration"). 얕은 복사본으로 글자를 만들고, 그래도 겹치면 잠깐 뒤 다시
+        text = None
+        for _ in range(5):
+            try:
+                text = json.dumps(dict(self.state), ensure_ascii=False, default=str)
+                break
+            except RuntimeError:
+                time.sleep(0.02)
+        if text is None:
+            return   # (다음 박동에 다시 - 이번 한 번 건너뜀)
         path = os.path.join(self.data_dir, "heartbeat.json")
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(self.state, handle, ensure_ascii=False)
+            handle.write(text)
         os.replace(tmp, path)
 
     def activity(self, text):
@@ -3611,6 +3622,8 @@ class Worker:
                     self.heartbeat()
                 except OSError:
                     pass
+                except Exception:   # 어떤 오류로도 박동 스레드가 죽지 않게 (죽으면 화면에 워커가 멈춘 것으로 보임)
+                    log.exception("하트비트 기록 실패 (다음에 다시)")
                 time.sleep(3)
         threading.Thread(target=beat, daemon=True).start()
 
