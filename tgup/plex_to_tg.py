@@ -84,6 +84,43 @@ from aiohttp import ClientTimeout
 from . import compat as config_store, compat as transcode, fastupload, folder_watch, hardsub_llm, mountfix, music, throttle, tgaccount as telegram_src, youtube
 from gdw import memtrim  # noqa: E402 - 큰 작업 뒤 쓰고 난 메모리를 OS에
 
+# ── 드라이브에서 바로 재생되는 영상 (규칙의 skip_cloud) ──
+# YMPlayer [드라이브에서 바로 재생]이 아이폰·아이패드까지 모든 브라우저에서 그대로 여는 것: MP4(mov·m4v) + H.264 8비트 + 소리 AAC·MP3(또는 없음)
+CLOUD_SKIP = "드라이브에서 바로 재생되는 영상 (MP4·H.264) - 이 규칙은 올리지 않음"
+_CLOUD_CONTAINERS = {"mp4", "mov", "m4v"}
+_CLOUD_AUDIO = {"aac", "mp3", ""}
+
+
+def cloud_playable(container, video_codec, audio_codec, bit_depth=None, pix_fmt="", name=""):
+    """구글 드라이브에서 바로(브라우저가 그대로) 재생되는 형식인가"""
+    c = str(container or "").lower()
+    if not c:
+        c = os.path.splitext(str(name or ""))[1].lower().lstrip(".")
+    if not any(x in _CLOUD_CONTAINERS for x in c.split(",")):
+        return False
+    if str(video_codec or "").lower() not in ("h264", "avc1"):
+        return False
+    try:
+        if bit_depth and int(bit_depth) > 8:
+            return False
+    except (TypeError, ValueError):
+        pass
+    if pix_fmt and pix_fmt not in ("yuv420p", "yuvj420p"):
+        return False
+    return str(audio_codec or "").lower() in _CLOUD_AUDIO
+
+
+def cloud_playable_info(info, name=""):
+    """ffprobe 결과로 cloud_playable"""
+    v = folder_watch.streams(info, "video")
+    a = folder_watch.streams(info, "audio")
+    if not v:
+        return False
+    fmt = ((info or {}).get("format") or {}).get("format_name", "")
+    container = "mp4" if ("mp4" in fmt or "mov" in fmt) else fmt
+    return cloud_playable(container, v[0].get("codec_name"), a[0].get("codec_name") if a else "",
+                          pix_fmt=v[0].get("pix_fmt") or "", name=name)
+
 log = logging.getLogger("ym_player.plex_to_tg")
 
 MAX_RULES = 20
@@ -353,6 +390,9 @@ def clean_settings(raw):
                 # 여러 개를 고를 수 있다 (relay_channels, 고른 차례대로 비어 있는 것을 씀 - 임시 채널마다 한 번에 한 계정)
                 "relay_channels": [], "relay_titles": {},
                 "burn_subs": bool(r.get("burn_subs", True)),
+                # 구글 드라이브에서 바로 재생되는 영상(MP4·H.264 8비트·소리 AAC/MP3)은 올리지 않는다 - YMPlayer [드라이브에서 바로 재생]으로
+                # 보면 되니 인코딩·업로드를 아낀다 (그 밖의 영상만 인코딩해 올림). 파일 골라 보내기는 이 설정과 상관없이 올림
+                "skip_cloud": bool(r.get("skip_cloud", False)),
                 # 폴더 규칙 (rclone 드라이브 등): kind "folder", folder = 절대 경로 또는 rclone "원격:경로"
                 "kind": "folder" if r.get("kind") in ("folder", "music", "youtube") else "plex",
                 "folder": str(r.get("folder") or "").strip()[:500],
@@ -381,6 +421,8 @@ def clean_settings(raw):
             rule["media"], rule["upload_existing"] = "video", False
         if rule["media"] == "music":   # (자막 기다리기·입히기는 영상만)
             rule["wait_subs"], rule["burn_subs"] = False, False
+        if rule["media"] != "video":   # (드라이브 바로 재생 제외는 Plex·폴더 영상 규칙만)
+            rule["skip_cloud"] = False
         if rule["media"] == "youtube":   # 폴더는 이 서버 안 (받은 파일을 잠깐 두는 곳), 자막은 기다리지 않음
             rule["folder"] = youtube.rule_folder(rule["id"])
             rule["wait_subs"], rule["upload_existing"] = False, False
@@ -2593,6 +2635,12 @@ class Mirror:
                                           local_file, str(part.get("file") or ""))
         if pat:
             return f"건너뜀: 제외 - 제외 정규식 '{pat}'에 맞음"
+        if rule.get("skip_cloud") and not test:   # (Plex가 아는 형식으로 - 파일을 열지 않음)
+            media = (m.get("Media") or [{}])[0]
+            vstream = next((x for x in part.get("Stream") or [] if x.get("streamType") == 1), {})
+            if cloud_playable(media.get("container") or part.get("container"), media.get("videoCodec"),
+                              media.get("audioCodec"), bit_depth=vstream.get("bitDepth"), name=local_file or part.get("file")):
+                return f"건너뜀: {CLOUD_SKIP}"
         local_ok = bool(local_file and os.path.isfile(local_file) and os.access(local_file, os.R_OK))
         side = sidecar_subs(local_file) if local_ok else []   # Plex가 아직 못 읽은 옆 자막 파일도 자막으로 친다
         # 3) 소프트 자막: 파일 안의 자막 트랙은 Plex 정보에 없을 수 있어 파일을 직접 열어 본다 (ffprobe, 머리만 읽음) - 있으면 바로 올림
@@ -2810,6 +2858,8 @@ class Mirror:
                 side = sidecar_subs(local)
                 # (rclone mount에서 못 읽으면 그 파일만 vfs/forget 후 다시 - 받기는 아래 서버로 복사할 때)
                 _p, info, mount_note = await self._probe_safe(local, tmp, fields["name"], "video", fetch=False)
+            if rule.get("skip_cloud") and not test and not manual and info and cloud_playable_info(info, key):
+                return f"건너뜀: {CLOUD_SKIP}"
             tracks = folder_watch.stream_tracks(info)
             if rule["wait_subs"] and not remote and tracks:
                 # 자막대기 규칙만: 자막 글자를 5분 간격으로 조금씩 읽어 한국어인지 (대기없음이면 건너뜀, 원격은 앞부분만 받아 봐서 못 함)
