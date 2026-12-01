@@ -41,9 +41,10 @@ STATIC = {"/watch": "index.html", "/style.css": "style.css", "/script.js": "scri
           "/apple-touch-icon.png": "apple-touch-icon.png", "/icon-512.png": "icon-512.png", "/manifest.webmanifest": "manifest.webmanifest",
           "/tgup": "tgup/index.html", "/tgup/style.css": "tgup/style.css", "/tgup/script.js": "tgup/script.js",
           "/brunch": "brunch/index.html", "/brunch/style.css": "brunch/style.css", "/brunch/script.js": "brunch/script.js",
+          "/settings": "settings.html",   # 설정 화면 (예전 설정 창을 화면으로 - shell.js가 그린다)
           "/credits.json": "credits.json"}   # 설정 > Thanks to (shell.js)
 PUBLIC = {"/login", "/login.js", "/theme.css", "/shell.js", "/apple-touch-icon.png", "/icon-512.png", "/manifest.webmanifest", "/healthz", "/api/auth/state", "/api/auth/login", "/api/auth/setup"}
-PAGES = {"/", "/index.html", "/watch", "/webtoon", "/webtoon/", "/games", "/games/", "/library3d", "/tgup", "/brunch"}  # 로그인 안 했으면 로그인 화면으로 보낼 주소
+PAGES = {"/", "/index.html", "/watch", "/webtoon", "/webtoon/", "/games", "/games/", "/library3d", "/tgup", "/brunch", "/settings"}  # 로그인 안 했으면 로그인 화면으로 보낼 주소
 OFF_PAGE = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
 <link rel="stylesheet" href="theme.css"></head><body data-module=""><main class="gdw-page"><div class="app-off"><h2>{title}: 꺼져 있음</h2>
@@ -198,7 +199,8 @@ def modules():
             "tgup": config.env_bool("TGUP_ENABLED", True),
             # 브런치 EPUB 받기 (brunch.co.kr 브런치북·글 -> EPUB, 보관함에 넣으면 바로 스캔). 기본 켬 - 받기를 누를 때만 일함
             "brunch": config.env_bool("BRUNCH_ENABLED", True),
-            "lib3d": bool(lib3d_url())}
+            "lib3d": bool(lib3d_url()),
+            "settings": True}   # 설정 화면 (늘 켜짐)
 
 
 def hidden_menus():
