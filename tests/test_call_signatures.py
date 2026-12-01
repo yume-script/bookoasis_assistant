@@ -56,3 +56,13 @@ def test_hidden_menus(monkeypatch):
     assert web.hidden_menus() == []
     monkeypatch.setenv("MENU_HIDDEN", "brunch, mini")
     assert web.hidden_menus() == ["brunch", "mini"]
+
+
+def test_clean_nav_visible():
+    """설정 > 메뉴: 순서와 사이드 메뉴에 보이기 - 모르는 묶음·이상한 값은 버림 (Plex 스캔 gdwplex 포함)"""
+    from gdw import web
+    out = web._clean_nav({"groups": ["gdwplex", "gdw", "evil", "tgup"], "items": {"gdw": ["events", "log"], "evil": ["x"]},
+                          "visible": {"gdwplex": 1, "brunch": False, "evil": True}})
+    assert out == {"groups": ["gdwplex", "gdw", "tgup"], "items": {"gdw": ["events", "log"]},
+                   "visible": {"gdwplex": True, "brunch": False}}
+    assert web._clean_nav(None) == {"groups": [], "items": {}, "visible": {}}
