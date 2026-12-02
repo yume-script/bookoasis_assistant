@@ -82,15 +82,15 @@
       ] },
     // 미니게임: 게임 목록은 서버(/api/modules의 games)에서 받아 채운다. 탭 막대 대신 주소의 #게임id로 고른다
     { id: 'mini', title: '미니게임', icon: 'gamepad', href: 'games', hashNav: true, items: [] },
-    // 텔레그램 자동 올리기 (Plex·rclone 드라이브 -> 텔레그램 채널, YMPlayer의 설정 > 자동 올리기와 같은 기능)
-    { id: 'tgup', title: '텔레그램 자동 올리기', icon: 'cloud-arrow-up', href: 'tgup', tabsSel: '.tgup-tabs',
+    // 텔레그램 자동 올리기: 따로 설치하는 프로그램(tgup). .env의 TGUP_URL이 있을 때만 보이고 그 주소를 새 탭으로 연다
+    { id: 'tgup', title: '텔레그램 자동 올리기', icon: 'cloud-arrow-up', href: 'tgup', hashNav: true,
       items: [
-        { tab: 'status', label: '진행 상태', icon: 'list-check' },
-        { tab: 'send', label: '파일 골라 보내기', icon: 'hand-pointer' },
-        { tab: 'youtube', label: '유튜브 보내기', icon: 'tv-play' },
-        { tab: 'copy', label: '채널 복사', icon: 'clone' },
-        { tab: 'rules', label: '규칙', icon: 'sliders' },
-        { tab: 'account', label: '텔레그램 계정', icon: 'paper-plane' }
+        { tab: 'status', label: '진행 상태 (새 탭)', icon: 'list-check' },
+        { tab: 'send', label: '파일 골라 보내기 (새 탭)', icon: 'hand-pointer' },
+        { tab: 'youtube', label: '유튜브 보내기 (새 탭)', icon: 'tv-play' },
+        { tab: 'copy', label: '채널 복사 (새 탭)', icon: 'clone' },
+        { tab: 'rules', label: '규칙 (새 탭)', icon: 'sliders' },
+        { tab: 'account', label: '텔레그램 계정 (새 탭)', icon: 'paper-plane' }
       ] },
     // 브런치 EPUB 받기 (brunch.co.kr 브런치북·글 -> EPUB)
     { id: 'brunch', title: '브런치 EPUB', icon: 'book-down', href: 'brunch', tabsSel: '.brunch-tabs',
@@ -908,6 +908,12 @@
       var l3d = MENU.filter(function (x) { return x.id === 'lib3d'; })[0];
       Array.prototype.forEach.call((l3d.itemsEl && l3d.itemsEl.querySelectorAll('.nav-link')) || [], function (a) {
         a.href = m.lib3d_url + '#' + a.getAttribute('data-tab'); a.target = '_blank'; a.rel = 'noopener';
+      });
+    }
+    if (m.tgup_url) {   // 텔레그램 자동 올리기 메뉴는 따로 설치한 tgup으로 (로그인은 그쪽 계정)
+      var tg = MENU.filter(function (x) { return x.id === 'tgup'; })[0];
+      Array.prototype.forEach.call((tg.itemsEl && tg.itemsEl.querySelectorAll('.nav-link')) || [], function (a) {
+        a.href = m.tgup_url + '/#' + a.getAttribute('data-tab'); a.target = '_blank'; a.rel = 'noopener';
       });
     }
     applyNavOrder();  // 서버에서 받은 게임 메뉴도 순서대로

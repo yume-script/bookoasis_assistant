@@ -27,7 +27,7 @@ def _bad_calls(path):
 
 def test_module_local_calls_use_known_keywords():
     bad = []
-    for d in ("wtm", "gdw", "tgup", "brunch"):
+    for d in ("wtm", "gdw", "brunch"):
         for path in sorted(glob.glob(os.path.join(ROOT, d, "*.py"))):
             bad += _bad_calls(path)
     assert not bad, "없는 키워드 인자로 부르는 곳: " + "; ".join(bad)
@@ -66,3 +66,12 @@ def test_clean_nav_visible():
     assert out == {"groups": ["gdwplex", "gdw", "tgup"], "items": {"gdw": ["events", "log"]},
                    "visible": {"gdwplex": True, "brunch": False}}
     assert web._clean_nav(None) == {"groups": [], "items": {}, "visible": {}}
+
+
+def test_tgup_link(monkeypatch):
+    """텔레그램 자동 올리기는 따로 설치하는 tgup: TGUP_URL이 있을 때만 메뉴, /tgup은 그 주소로"""
+    from gdw import web
+    monkeypatch.delenv("TGUP_URL", raising=False)
+    assert web.modules()["tgup"] is False and web.tgup_url() == ""
+    monkeypatch.setenv("TGUP_URL", "http://nas:5933/")
+    assert web.modules()["tgup"] is True and web.tgup_url() == "http://nas:5933"

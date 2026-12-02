@@ -65,7 +65,6 @@ WEB_PASSWORD=처음비밀번호          # 컨테이너는 0.0.0.0으로 열리�
 
 WTM_ENABLED=true                   # 웹툰 다운로더
 GDW_ENABLED=false                  # 드라이브 변경 감시 (쓰면 true + 아래 "드라이브 변경 감시" 참고)
-TGUP_ENABLED=true                  # 텔레그램 자동 올리기
 
 # 웹툰 저장 경로 (BookOasis 보관함과 같은 경로) - 화면 [웹툰 다운로더 > 설정]에서 넣어도 이 파일에 써짐
 WTM_DOWNLOAD_ROOT=/mnt/gds2/webtoon/naver

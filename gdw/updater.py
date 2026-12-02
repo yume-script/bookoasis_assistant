@@ -23,7 +23,7 @@ log = logging.getLogger("gdw.update")
 ROOT = config.ROOT
 FETCH_SEC = 60
 KEEP_LOG = 200
-CHECK_IMPORTS = "import app, gdw.web, gdw.service, gdw.mcp, wtm.service, tgup.service, brunch.service"
+CHECK_IMPORTS = "import app, gdw.web, gdw.service, gdw.mcp, wtm.service, brunch.service"
 
 _lock = threading.Lock()
 _st = {"running": False, "phase": "", "log": [], "fetched_at": 0.0, "fetch_error": "", "restart": False}
@@ -99,14 +99,6 @@ def _dirty():
 def busy():
     """지금 하고 있는 일 (업데이트하면 끊긴다) - 사람이 읽는 문장 목록"""
     out = []
-    try:
-        from tgup import service as tgup_service
-        mir = getattr(tgup_service.RUNNER, "mirror", None)
-        for ln in list(getattr(mir, "lanes", {}).values()) if mir else []:
-            if ln.current:
-                out.append(f"텔레그램 자동 올리기: {ln.current.get('title', '')} ({ln.current.get('phase', '')})")
-    except Exception:  # noqa: BLE001
-        pass
     try:
         from wtm import worker_ctl
         if worker_ctl._jobs_running():

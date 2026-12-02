@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""작업 파일 정리: 웹툰 회차 임시 폴더(오래된 것만), 브런치 tmp, 텔레그램 자동 올리기 임시 폴더"""
+"""작업 파일 정리: 웹툰 회차 임시 폴더(오래된 것만), 브런치 tmp"""
 import os
 import sys
 import time
@@ -48,24 +48,6 @@ class BrunchTmpTest(unittest.TestCase):
             self.assertEqual(os.listdir(os.path.join(d, "tmp")), ["b.epub"])
         finally:
             service.data_dir = orig
-
-
-class TgupTmpTest(unittest.TestCase):
-    def test_sweep_tmp(self):
-        from tgup import compat, service
-        d = tempfile.mkdtemp()
-        orig = compat.DATA_DIR
-        compat.DATA_DIR = d
-        try:
-            os.makedirs(os.path.join(d, "plex_to_tg_tmp", "abc"))
-            self.assertEqual(service._sweep_tmp(), 1)
-            self.assertFalse(os.path.exists(os.path.join(d, "plex_to_tg_tmp")))
-        finally:
-            compat.DATA_DIR = orig
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class MemtrimTest(unittest.TestCase):
