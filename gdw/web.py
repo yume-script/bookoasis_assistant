@@ -39,7 +39,6 @@ STATIC = {"/watch": "index.html", "/style.css": "style.css", "/script.js": "scri
           "/login": "login.html", "/login.js": "login.js",
           # 아이폰·아이패드 [홈 화면에 추가] (앱처럼 전체 화면): 아이콘·매니페스트 - 로그인 전에도
           "/apple-touch-icon.png": "apple-touch-icon.png", "/icon-512.png": "icon-512.png", "/manifest.webmanifest": "manifest.webmanifest",
-          "/tgup": "tgup/index.html", "/tgup/style.css": "tgup/style.css", "/tgup/script.js": "tgup/script.js",
           "/brunch": "brunch/index.html", "/brunch/style.css": "brunch/style.css", "/brunch/script.js": "brunch/script.js",
           "/settings": "settings.html",   # 설정 화면 (예전 설정 창을 화면으로 - shell.js가 그린다)
           "/credits.json": "credits.json"}   # 설정 > Thanks to (shell.js)
@@ -104,7 +103,7 @@ def module_versions():
     """모듈별 버전 (왼쪽 위 아이콘 배지: 지금 보는 화면의 모듈 버전)."""
     out = {"gdw": service._plugin_version()}
     for key, path, field in (("wtm", ("wtm", "VERSION"), "plugin version"), ("mini", ("mini", "VERSION"), "plugin version"),
-                             ("tgup", ("tgup", "VERSION"), "plugin version"), ("brunch", ("brunch", "VERSION"), "plugin version")):
+                             ("brunch", ("brunch", "VERSION"), "plugin version")):
         try:
             with open(os.path.join(config.ROOT, *path), encoding="utf-8") as f:
                 out[key] = str(json.load(f).get(field) or "")
@@ -195,8 +194,8 @@ def modules():
     # gdwplx: 드라이브 변경 감시의 Plex 설정 메뉴와 Plex 스캔 (드라이브 변경 감시가 켜져 있을 때만, 기본 끔)
     return {"wtm": config.env_bool("WTM_ENABLED", True), "gdw": gdw,
             "gdwplx": gdw and config.plex_enabled(), "mini": config.env_bool("MINI_ENABLED", True),
-            # 텔레그램 자동 올리기 (Plex·rclone 드라이브 -> 텔레그램 채널, YMPlayer와 같은 기능). 기본 켬 - 규칙이 없으면 아무것도 안 함
-            "tgup": config.env_bool("TGUP_ENABLED", True),
+            # 텔레그램 자동 올리기: 따로 설치하는 프로그램(tgup)이 되었다 - TGUP_URL이 있을 때만 메뉴가 그 주소로
+            "tgup": bool(tgup_url()),
             # 브런치 EPUB 받기 (brunch.co.kr 브런치북·글 -> EPUB, 보관함에 넣으면 바로 스캔). 기본 켬 - 받기를 누를 때만 일함
             "brunch": config.env_bool("BRUNCH_ENABLED", True),
             "lib3d": bool(lib3d_url()),
@@ -207,6 +206,11 @@ def hidden_menus():
     """사이드바에서 숨길 메뉴 (MENU_HIDDEN, 쉼표 - 기본 brunch). 기능은 그대로 켜져 있고 주소(/brunch)로 직접 들어가면 쓸 수 있다.
     다시 보이게 하려면 .env에 MENU_HIDDEN= (빈 값)"""
     return [x.strip() for x in config.env("MENU_HIDDEN", "brunch").split(",") if x.strip()]
+
+
+def tgup_url():
+    """텔레그램 자동 올리기 주소 (따로 설치하는 tgup - https://github.com/yume-script/tgup). 비우면 메뉴 없음"""
+    return config.env("TGUP_URL", "").strip().rstrip("/")
 
 
 def lib3d_url():
@@ -302,7 +306,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "overridden": bool(config.overridden(["MCP_TOKEN"]))})
         mods = modules()
         if path == "/api/modules":
-            info = dict(mods, version=service._plugin_version(), versions=module_versions(), ui=ui_prefs(), lib3d_url=lib3d_url(),
+            info = dict(mods, version=service._plugin_version(), versions=module_versions(), ui=ui_prefs(), lib3d_url=lib3d_url(), tgup_url=tgup_url(),
                         hidden_menus=hidden_menus(),
                         user=user["username"], role=auth.role_of(user), windows=os.name == "nt", update=update_info())
             if not auth.is_admin(user):   # 관람자에게는 3D 서재만 켜진 것으로
@@ -340,14 +344,18 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 log.exception("기다무 하루 계획 계산 실패")
                 return self._send(500, {"success": False, "error": str(e)})
-        if path.startswith("/api/tgup"):
-            return self._tgup("GET", path, None, mods)
         if path.startswith("/api/brunch"):
             return self._brunch("GET", path, None, mods)
         if path == "/brunch" and not mods["brunch"]:
             return self._send(200, OFF_PAGE.format(title="브런치 EPUB 받기", note=".env에 <code>BRUNCH_ENABLED=true</code>를 넣고 다시 시작하세요.").encode(), "text/html; charset=utf-8")
-        if path == "/tgup" and not mods["tgup"]:
-            return self._send(200, OFF_PAGE.format(title="텔레그램 자동 올리기", note=".env에 <code>TGUP_ENABLED=true</code>를 넣고 다시 시작하세요.").encode(), "text/html; charset=utf-8")
+        if path == "/tgup":   # 예전 주소·북마크: 따로 설치한 텔레그램 자동 올리기(tgup)로
+            if tgup_url():
+                return self._send(302, b"", extra={"Location": tgup_url() + "/"})
+            return self._send(200, OFF_PAGE.format(title="텔레그램 자동 올리기", note="텔레그램 자동 올리기는 따로 설치하는 프로그램이 되었습니다 "
+                                                   "(<a href=\"https://github.com/yume-script/tgup\">tgup</a> - 규칙·텔레그램 세션은 "
+                                                   "<code>tools/migrate_from_boa.py</code>로 옮깁니다). "
+                                                   "설치한 뒤 .env에 <code>TGUP_URL=http://서버:5933</code>을 넣으면 메뉴가 그쪽으로 이어집니다.").encode(),
+                              "text/html; charset=utf-8")
         if path == "/library3d":   # 예전 주소·북마크: 따로 설치한 3D 서재로
             if lib3d_url():
                 return self._send(302, b"", extra={"Location": lib3d_url()})
@@ -380,27 +388,6 @@ class Handler(BaseHTTPRequestHandler):
         if ctype.startswith("text/") or ctype.endswith("javascript"):
             ctype += "; charset=utf-8"
         self._send(200, data, ctype)
-
-    def _tgup(self, method, path, body, mods):
-        """텔레그램 자동 올리기 API (tgup/service.py)"""
-        if not mods.get("tgup"):
-            return self._send(404, {"success": False, "error": "텔레그램 자동 올리기가 꺼져 있습니다 (TGUP_ENABLED)."})
-        from urllib.parse import parse_qs
-        from tgup import service as tgup_service
-        try:
-            if method == "GET":
-                query = {k: v[0] for k, v in parse_qs(self.path.partition("?")[2]).items()}
-                res = tgup_service.api_get(path, query)
-            else:
-                res = tgup_service.api_post(path, body)
-        except tgup_service.ApiError as e:
-            return self._send(e.status, {"success": False, "error": str(e)})
-        except Exception as e:  # noqa: BLE001
-            log.exception("자동 올리기 요청 실패: %s", path)
-            return self._send(500, {"success": False, "error": str(e)})
-        if isinstance(res, tuple):   # (bytes, content-type) - 장면 그림
-            return self._send(200, res[0], res[1], extra={"Cache-Control": "private, max-age=300"})
-        return self._send(200, res)
 
     def _brunch(self, method, path, body, mods):
         """브런치 EPUB 받기 API (brunch/service.py)"""
@@ -486,7 +473,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._deny(path)
         if user and not auth.is_admin(user) and path not in VIEWER_POST:
             return self._send(403, {"success": False, "error": "관람자 계정은 할 수 없는 일입니다."})
-        if not path.startswith(("/api/rpc/", "/api/auth/", "/api/users", "/api/tgup/", "/api/brunch/")) and path not in ("/api/wtm/action", "/api/ui-prefs", "/api/mcp", "/api/update"):
+        if not path.startswith(("/api/rpc/", "/api/auth/", "/api/users", "/api/brunch/")) and path not in ("/api/wtm/action", "/api/ui-prefs", "/api/mcp", "/api/update"):
             return self._send(404, {"success": False, "error": "없는 주소입니다."})
         if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
             return self._send(415, {"success": False, "error": "Content-Type은 application/json이어야 합니다."})
@@ -504,8 +491,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"success": False, "error": "JSON 객체를 보내세요."})
         if path.startswith(("/api/auth/", "/api/users")):
             return self._auth_post(path, context, user)
-        if path.startswith("/api/tgup/"):
-            return self._tgup("POST", path, context, modules())
         if path.startswith("/api/brunch/"):
             return self._brunch("POST", path, context, modules())
         if path == "/api/update":   # 설정 > 정보: 지금 업데이트 / 이전 버전으로 (관람자는 위에서 막힘)

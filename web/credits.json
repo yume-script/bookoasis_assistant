@@ -57,29 +57,9 @@
       "note": "kavita.yaml 표지 줄이기"
     },
     {
-      "name": "Telethon",
-      "url": "https://github.com/LonamiWebs/Telethon",
-      "note": "텔레그램 접속 (자동 올리기)"
-    },
-    {
-      "name": "cryptg",
-      "url": "https://github.com/cher-nov/cryptg",
-      "note": "텔레그램 데이터 암호화 가속"
-    },
-    {
-      "name": "aiohttp",
-      "url": "https://github.com/aio-libs/aiohttp",
-      "note": "텔레그램 자동 올리기의 Plex·TMDB 요청"
-    },
-    {
       "name": "rclone",
       "url": "https://github.com/rclone/rclone",
       "note": "드라이브 마운트·VFS 새로고침 (드라이브 변경 감시)"
-    },
-    {
-      "name": "FFmpeg",
-      "url": "https://github.com/FFmpeg/FFmpeg",
-      "note": "자동 올리기 인코딩·나누기(ffmpeg)와 형식 확인(ffprobe)"
     },
     {
       "name": "Noto Sans KR",
@@ -88,6 +68,7 @@
     }
   ],
   "changelog": [
+    {"pr": 75, "version": "2.90.0", "date": "2026-12-02", "title": "텔레그램 자동 올리기를 따로 설치하는 프로그램 tgup(https://github.com/yume-script/tgup)으로 분리 - 이 프로그램에서는 빠지고 사이드바 메뉴·예전 주소 /tgup은 .env의 TGUP_URL로 이어짐 (규칙·텔레그램 세션은 tgup의 tools/migrate_from_boa.py로 옮김, MCP의 tgup_* 도구도 tgup으로). Plex 감시(드라이브 변경 감시 FOR PLEX)는 그대로. telethon·aiohttp·yt-dlp·ffmpeg 등은 더 필요 없음"},
     {"pr": 74, "version": "2.89.0", "date": "2026-12-01", "title": "텔레그램 자동 올리기: 규칙마다 [드라이브에서 바로 재생되는 영상(MP4·H.264)은 올리지 않음] - 그 밖의 영상만 인코딩해 올림 (YMPlayer 드라이브에서 바로 재생으로 보면 되는 것은 인코딩·업로드를 아낌, 파일 골라 보내기는 그대로 올림)"},
     {"pr": 73, "version": "2.88.1", "date": "2026-12-01", "title": "드라이브 변경 감시: 워커 박동(heartbeat) 스레드가 \"dictionary changed size during iteration\"으로 죽어 화면에 워커가 멈춘 것으로 보이던 문제 - 상태를 복사해서 저장하고 겹치면 다시, 어떤 오류에도 박동 스레드는 계속"},
     {"pr": 72, "version": "2.88.0", "date": "2026-12-01", "title": "사이드 메뉴 정리: 웹툰 다운로더 · 드라이브 변경 감시 · Plex rclone 변경 감시(Plex 설정을 따로) · 미니게임 · 텔레그램 자동 올리기 · 설정 · 설정은 창 대신 화면(/settings)으로 · 설정 > 메뉴에 묶음마다 [사이드 메뉴에 보이기] (모든 브라우저 공통)"},

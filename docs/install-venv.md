@@ -23,7 +23,7 @@
 |---|---|---|
 | 웹툰 다운로더 | 네이버웹툰·카카오웹툰·카카오웹소설 구독/다운로드 | `WTM_ENABLED=true` (기본) |
 | 드라이브 변경 감시 | Google Drive·로컬 폴더 변경 → rclone VFS 새로고침 → BookOasis 부분 스캔 (리눅스 전용) | `GDW_ENABLED=true` (기본) |
-| 텔레그램 자동 올리기 | Plex·rclone 드라이브의 새 동영상 → 텔레그램 채널 | `TGUP_ENABLED=true` (기본) |
+| 텔레그램 자동 올리기 | → 따로 설치하는 [tgup](https://github.com/yume-script/tgup) (2.90.0부터) | `TGUP_URL`을 넣으면 사이드바 메뉴가 그쪽으로 |
 | 미니게임 | 브라우저 게임 12종 | `MINI_ENABLED=true` (기본) |
 
 쓰지 않는 모듈은 `false`로 끄면 됩니다.
@@ -41,7 +41,6 @@ sudo apt install -y git python3 python3-venv python3-pip ffmpeg fonts-nanum
 |---|---|---|
 | `git` | 내려받기·업데이트 | 설치 불가 |
 | `python3` (3.9 이상), `python3-venv` | 프로그램 실행, 가상환경 | 설치 불가 |
-| `ffmpeg` | 텔레그램 자동 올리기의 인코딩·나눠 올리기 | 그 기능만 안 됨 |
 | `fonts-nanum` | 자동 올리기에서 한글 자막을 화면에 입힐 때 | 자막 글자가 네모 |
 
 **rclone** (드라이브 변경 감시를 쓸 때, 자동 올리기에서 rclone 원격을 쓸 때): 이미 BookOasis용으로 깔려 있으면 그대로 씁니다.
@@ -68,7 +67,7 @@ sudo venv/bin/pip install -r requirements.txt
 ```
 
 - **꼭 `venv/bin/pip`로** 설치하세요. 그냥 `pip install`은 Ubuntu/Debian에서 막히거나(`externally-managed-environment`) 다른 파이썬에 깔립니다.
-- 설치되는 것: `requests`·`Pillow`(웹툰), `PyMySQL`(BookOasis DB), `aiohttp`·`telethon`·`cryptg`(텔레그램 자동 올리기).
+- 설치되는 것: `requests`·`Pillow`(웹툰), `PyMySQL`(BookOasis DB).
 - `cryptg` 설치에서 오류가 나면 무시해도 됩니다(텔레그램 올리기가 조금 느려질 뿐). 그래도 설치가 멈추면:
   `sudo venv/bin/pip install PyMySQL requests Pillow aiohttp telethon`
 
@@ -95,7 +94,6 @@ WEB_PASSWORD=처음비밀번호      # ← 반드시 바꾸기. 0.0.0.0으로 �
 # ── 모듈 켜기/끄기 ──
 WTM_ENABLED=true              # 웹툰 다운로더
 GDW_ENABLED=true              # 드라이브 변경 감시 (안 쓰면 false)
-TGUP_ENABLED=true             # 텔레그램 자동 올리기
 MINI_ENABLED=true             # 미니게임
 
 # ── BookOasis와 연결 (받은 웹툰을 바로 스캔, 드라이브 변경 감시) ──
@@ -191,7 +189,7 @@ sudo tar czf ~/boa_backup.tgz -C /opt/bookoasis_assistant .env data
 sudo systemctl start bookoasis_assistant
 ```
 
-`data/`에 구독·다운로드 이력·쿠키(`data/webtoon/cookies/`)·감시 기록·텔레그램 로그인 세션(`data/tgup/`)이 모두 있습니다.
+`data/`에 구독·다운로드 이력·쿠키(`data/webtoon/cookies/`)·감시 기록이 모두 있습니다 (예전 텔레그램 자동 올리기의 `data/tgup/`은 tgup으로 옮긴 뒤 지워도 됨).
 
 ---
 
@@ -201,7 +199,7 @@ sudo systemctl start bookoasis_assistant
 |---|---|
 | `error: externally-managed-environment` | `pip` 대신 `venv/bin/pip` (3단계) |
 | `로그인 계정이 없어 0.0.0.0에 열 수 없습니다` | `.env`에 `WEB_USER`/`WEB_PASSWORD`를 넣거나, `WEB_HOST=127.0.0.1`로 열어 화면에서 계정을 만든 뒤 바꾸기 |
-| 사이드바에 텔레그램 자동 올리기가 없음 | `venv/bin/pip install -r requirements.txt`를 안 했거나(aiohttp·telethon) `TGUP_ENABLED=false` |
+| 사이드바에 텔레그램 자동 올리기가 없음 | 2.90.0부터 따로 설치하는 tgup - `.env`에 `TGUP_URL`을 넣으면 메뉴가 생김 |
 | `--check`에서 rclone ✗ | `.env`의 `RCLONE_PATH`(실행 파일), `RCLONE_CONFIG`(rclone.conf 경로) 확인 |
 | `--check`에서 스캔 요청 ✗ | `BOOKOASIS_URL`이 이 서버에서 닿는지, `WEBHOOK_TOKEN`이 BookOasis `.env`와 같은지 |
 | 받은 웹툰이 BookOasis에 안 잡힘 | 웹툰 저장 경로가 BookOasis 보관함 경로 안인지, BookOasis DB 연결(`BOOKOASIS_DB_URL`)이 되는지 |
@@ -219,15 +217,14 @@ sudo systemctl start bookoasis_assistant
 | `WEB_HOST` / `WEB_PORT` | `127.0.0.1` / `5931` | 관리 화면 주소 |
 | `WEB_USER` / `WEB_PASSWORD` | `admin` / (없음) | 첫 관리자 (사용자가 없을 때 한 번만) |
 | `DATA_DIR` | `data` | 기록·쿠키·로그 폴더 |
-| `WTM_ENABLED` / `GDW_ENABLED` / `TGUP_ENABLED` / `MINI_ENABLED` | `true` | 모듈 켜기/끄기 |
+| `WTM_ENABLED` / `GDW_ENABLED` / `MINI_ENABLED` | `true` | 모듈 켜기/끄기 |
 | `GDWPLX_ENABLED` | `false` | 드라이브 변경 감시 FOR PLEX (Plex 부분 스캔) |
 | `RCLONE_PATH` / `RCLONE_CONFIG` | `rclone` / (기본 위치) | rclone 실행 파일·설정 파일 |
 | `BOOKOASIS_URL` / `WEBHOOK_TOKEN` | `http://127.0.0.1:5930` / (없음) | BookOasis 스캔 요청 |
 | `BOOKOASIS_DB_URL` | (없음) | BookOasis DB (`{db_type}` 템플릿) |
 | `PLEX_URL` / `PLEX_TOKEN` / `PLEX_PATH_MAP` | (없음) | Plex (드라이브 감시 Plex 스캔, 자동 올리기 Plex 규칙) |
 | `WTM_DOWNLOAD_ROOT` 등 `WTM_…` | | 웹툰 저장 경로·임시 폴더·알림 (화면에서 넣어도 됨) |
-| `TGUP_API_ID` / `TGUP_API_HASH` | (없음) | 자동 올리기 텔레그램 API (화면에서 넣어도 됨) |
-| `TGUP_DISCORD_WEBHOOK_URL` | (없음) | 자동 올리기 디스코드 알림 (화면에서 넣어도 됨) |
+| `TGUP_URL` | (없음) | 따로 설치한 텔레그램 자동 올리기(tgup) 주소 - 사이드바 메뉴 |
 | `FFMPEG_PATH` / `FFPROBE_PATH` | PATH에서 찾음 | ffmpeg 경로를 따로 줄 때 |
 | `LIB3D_URL` | (없음) | 따로 설치한 BookOasis 3D 서재 주소 (사이드바 메뉴) |
 
