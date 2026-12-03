@@ -32,6 +32,8 @@ _HOSTS = ("brunch.co.kr", "api.brunch.co.kr", "www.brunch.co.kr")   # 넘겨줘�
 # 그림을 받는 곳: 카카오·다음 CDN (글쓴이가 넣은 다른 주소는 받지 않는다 - 서버가 아무 주소나 부르지 않게)
 _IMG_HOST_RE = re.compile(r"(^|\.)(kakaocdn\.net|daumcdn\.net|kakao\.com|brunch\.co\.kr)$")
 TIMEOUT = 20
+RETRIES = 3          # 잠깐의 문제면 몇 번 더 해 보나
+RETRY_WAIT = 2.0     # 처음 기다리는 초 (다음은 두 배씩)
 MAX_IMAGE = 15 * 1024 * 1024
 LIST_CACHE_SEC = 300
 _ID_RE = re.compile(r"^[A-Za-z0-9]{1,40}$")
@@ -40,7 +42,11 @@ _BOOK_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
 
 class BrunchError(Exception):
-    pass
+    """transient=True: 잠깐의 문제(연결 끊김·시간 초과·429·5xx) - 조금 뒤 다시 하면 될 수 있다"""
+
+    def __init__(self, message="", transient=False):
+        super().__init__(message)
+        self.transient = transient
 
 
 def https(url):
@@ -315,6 +321,22 @@ def parse_book(page, address):
 
 
 # ── 글 ──
+_BOOK_URI_RE = re.compile(r"^/brunchbook/([A-Za-z0-9_-]{1,80})/?$")
+
+
+def _book_address(meta, page):
+    """글이 든 브런치북 주소. ARTICLE_DATA의 magazineAddressUri를 먼저 본다 - 멤버십 글 등 일부 페이지는
+    본문 위 브런치북 링크(href="/brunchbook/…")를 그리지 않아, 링크만 찾으면 브런치북 글을 '묶여 있지 않음'으로 놓쳤다"""
+    uri = str(meta.get("magazineAddressUri") or "")
+    m = _BOOK_URI_RE.match(uri)
+    if m and (meta.get("magazineType") == "BRUNCHBOOK" or meta.get("isBrunchbookContent")):
+        return m.group(1)
+    if meta.get("magazineType") not in (None, "", "BRUNCHBOOK"):   # 매거진 글 - 브런치북이 아니다
+        return ""
+    link = re.search(r'href="/brunchbook/([A-Za-z0-9_-]+)"', page)
+    return link.group(1) if link else ""
+
+
 def parse_article(page, url):
     m = re.search(r'<script type="application/json" id="ARTICLE_DATA">(.*?)</script>', page, re.S)
     try:
@@ -325,14 +347,13 @@ def parse_article(page, url):
         raise BrunchError("글을 찾을 수 없습니다 (삭제됐거나 비공개일 수 있음).")
     body = _between(page, 'id="ArticleView"', ['<div class="info_keyword"', 'class="info_article magazine_article"'])
     book = re.search(r'class="link_magazinetit[^"]*"[^>]*>\s*(?:<span class="tag_state">[^<]*</span>)?\s*([^<]*?)\s*</a>', page)
-    book_addr = re.search(r'href="/brunchbook/([A-Za-z0-9_-]+)"', page)
     return {
         "title": meta.get("title") or "",
         "subtitle": meta.get("subTitle") or "",
         "author": meta.get("authorName") or "",
         "publish_time": meta.get("publishTime") or 0,
         "book_title": unescape(book.group(1)) if book else "",
-        "book_address": book_addr.group(1) if book_addr else "",
+        "book_address": _book_address(meta, page),
         "cover": https(meta.get("articleImageUrl")),
         "url": url,
         "restricted": bool(meta.get("isMembershipContent") or meta.get("isRestrict")),
@@ -361,6 +382,19 @@ class Client:
             self._last = time.time()
 
     def get_text(self, url, accept="text/html"):
+        """잠깐의 문제(연결 끊김·시간 초과·429·5xx)는 조금씩 더 기다리며 RETRIES번 더 해 본다
+        (예전에는 한 번 실패하면 그 회차·책을 그대로 빠뜨렸다)"""
+        for attempt in range(RETRIES + 1):
+            try:
+                return self._get_text(url, accept)
+            except BrunchError as e:
+                if not e.transient or attempt >= RETRIES:
+                    raise
+                wait = getattr(e, "retry_after", 0) or RETRY_WAIT * (2 ** attempt)
+                time.sleep(min(wait, 60))
+        raise BrunchError("브런치에 연결하지 못했습니다.", transient=True)   # (닿지 않음)
+
+    def _get_text(self, url, accept):
         start, bounced = url, 0
         try:
             for _hop in range(8):   # 리다이렉트는 브런치 주소 안에서만 직접 따라간다
@@ -376,20 +410,26 @@ class Client:
                             url = start
                             time.sleep(0.3 * bounced)
                             continue
-                        raise BrunchError(f"브런치가 다른 곳으로 넘겼습니다 ({host or nxt[:80]})")
+                        raise BrunchError(f"브런치가 다른 곳으로 넘겼습니다 ({host or nxt[:80]})", transient=True)
                     url = nxt
                     continue
                 if r.status_code == 404:
                     raise BrunchError("브런치에 없는 주소입니다 (삭제됐거나 비공개일 수 있음).")
                 if r.status_code != 200:
-                    raise BrunchError(f"브런치 응답 HTTP {r.status_code}")
+                    err = BrunchError(f"브런치 응답 HTTP {r.status_code}",
+                                      transient=r.status_code in (408, 425, 429) or r.status_code >= 500)
+                    try:
+                        err.retry_after = float(r.headers.get("Retry-After") or 0)
+                    except ValueError:
+                        err.retry_after = 0
+                    raise err
                 r.encoding = "utf-8"
                 return r.text
             raise BrunchError("브런치가 너무 여러 번 다른 주소로 넘겼습니다.")
         except BrunchError:
             raise
         except Exception as e:  # noqa: BLE001
-            raise BrunchError(f"브런치에 연결하지 못했습니다: {e}") from None
+            raise BrunchError(f"브런치에 연결하지 못했습니다: {e}", transient=True) from None
 
     def get_image(self, url):
         """그림 받기 -> (bytes, media type) 또는 None (허용한 CDN만, 15MB까지). 줄인 JPEG를 먼저, 안 되면 원래 주소로"""

@@ -462,6 +462,163 @@ class AutoCheckTest(unittest.TestCase):
         self.assertTrue(s._has_new({"episode_ids": [10]}, book))
 
 
+class MissedEpubTest(unittest.TestCase):
+    """EPUB을 놓치던 경우들: 브런치북 링크가 없는 글, 잠깐의 연결 문제, 빠진 회차, 껐다 켜기"""
+
+    @classmethod
+    def setUpClass(cls):
+        from brunch import fetch, service
+        cls.f, cls.s = fetch, service
+
+    def setUp(self):
+        s = self.s
+        with s._LOCK:
+            s._JOBS.clear()
+        s._write_json(s._history_path(), [])
+        s._write_json(s._queue_path(), [])
+        s._write_json(s._settings_path(), {"save_dir": os.path.join(TMP, "books4")})
+        s._STATE["thread"] = threading.Thread()
+        s._STATE["thread"].is_alive = lambda: True   # 대기열 스레드를 띄우지 않게 (직접 _run)
+        self.fail_12 = None    # 12번 글을 받을 때 낼 오류
+        f, test = self.f, self
+
+        class FakeClient:
+            def book(self, address):
+                return f.parse_book(BOOK_PAGE, address)
+
+            def article(self, uid, no):
+                if no == 12 and test.fail_12:
+                    raise test.fail_12
+                return f.parse_article(ARTICLE_PAGE % "false", f.article_url(uid, no))
+
+            def get_image(self, url):
+                return None
+        s._STATE["client"] = FakeClient()
+
+    def tearDown(self):
+        with self.s._LOCK:
+            self.s._JOBS.clear()
+        self.s._STATE["client"] = None
+        self.s._STATE["thread"] = None
+
+    def _job(self):
+        return {"id": "m1", "key": "book:example1", "kind": "book", "target": "example1", "title": "", "state": "running",
+                "done": 0, "total": 0, "error": "", "note": "", "auto": False}
+
+    def test_book_address_from_article_data(self):
+        """멤버십 글처럼 본문 위 브런치북 링크가 없는 페이지도 ARTICLE_DATA의 magazineAddressUri로 브런치북을 찾는다"""
+        f = self.f
+        page = ('<script type="application/json" id="ARTICLE_DATA">{"title": "t", "magazineType": "BRUNCHBOOK", '
+                '"magazineAddressUri": "/brunchbook/eunparang4", "isMembershipContent": true}</script><div id="ArticleView"></div>')
+        self.assertEqual(f.parse_article(page, "u")["book_address"], "eunparang4")
+        # 매거진 글은 브런치북이 아니다 (추천 영역의 다른 브런치북 링크를 잡지 않게)
+        mag = page.replace('"BRUNCHBOOK"', '"MAGAZINE"').replace("/brunchbook/eunparang4", "/magazine/x") + \
+            '<a href="/brunchbook/other">추천</a>'
+        self.assertEqual(f.parse_article(mag, "u")["book_address"], "")
+        # 예전 페이지(ARTICLE_DATA에 주소 없음)는 링크로
+        self.assertEqual(f.parse_article(ARTICLE_PAGE % "false", "u")["book_address"], "example1")
+
+    @unittest.skipUnless(HAVE_REQUESTS, "requests 없음")
+    def test_get_text_retries_transient(self):
+        """503·연결 끊김은 몇 번 더 해 보고, 404는 바로 실패"""
+        f = self.f
+
+        class R:
+            def __init__(self, code, text=""):
+                self.status_code, self.text, self.headers, self.encoding = code, text, {}, None
+        answers = []
+
+        class S:
+            def get(self, url, **kw):
+                a = answers.pop(0)
+                if isinstance(a, Exception):
+                    raise a
+                return a
+        c = f.Client(gap=0)
+        c.s = S()
+        orig = f.RETRY_WAIT
+        f.RETRY_WAIT = 0
+        try:
+            answers[:] = [R(503), ConnectionError("끊김"), R(429), R(200, "ok")]
+            self.assertEqual(c.get_text("https://brunch.co.kr/x"), "ok")
+            answers[:] = [R(404), R(200, "ok")]
+            with self.assertRaises(f.BrunchError) as cm:
+                c.get_text("https://brunch.co.kr/x")
+            self.assertFalse(cm.exception.transient)
+            answers[:] = [R(500)] * (f.RETRIES + 1)
+            with self.assertRaises(f.BrunchError) as cm:
+                c.get_text("https://brunch.co.kr/x")
+            self.assertTrue(cm.exception.transient)
+            self.assertEqual(answers, [])
+        finally:
+            f.RETRY_WAIT = orig
+
+    def test_missed_episode_is_retried(self):
+        """잠깐의 문제로 빠진 회차는 '받음'으로 치지 않아 다음 새 글 확인에서 다시 받는다 (완결이어도).
+        삭제된(404) 회차와 여러 번 안 되는 회차는 더 다시 받지 않는다"""
+        s, f = self.s, self.f
+        self.fail_12 = f.BrunchError("HTTP 503", transient=True)
+        s._run(self._job())
+        h = s.load_history()[0]
+        self.assertEqual((h["episode_ids"], h["episode_keys"], h["failed_ids"]), ([10], ["abc/10"], {"12": 1}))
+        self.assertEqual(s._public_history()[0]["epub_state"], "behind")
+        self.assertEqual(s.epub_state([{"book_title": "예시 & 책", "user_id": "abc", "article_no": 12}])[0]["epub"], "old")
+        s._update_entry(h["id"], status="COMPLETE")
+        self.assertTrue(s.watched(s.load_history()[0]))       # 완결이어도 빠진 회차가 있으면 확인
+        self.assertFalse(s._have_all("book:example1"))       # [완결작 모두]도 건너뛰지 않는다
+        self.assertEqual(s.check_now(), 1)
+        # 두 번 더 실패하면 그 회차는 포기 (매번 다시 받지 않게)
+        for n in (2, 3):
+            s._run(self._job())
+            self.assertEqual(s.load_history()[0]["failed_ids"], {"12": n})
+        with s._LOCK:
+            s._JOBS.clear()
+        self.assertEqual(s.check_now(), 0)
+        self.assertEqual(s._public_history()[0]["epub_state"], "latest")
+        # 삭제된 글(404)은 처음부터 포기
+        self.fail_12 = f.BrunchError("없는 주소")
+        s._write_json(s._history_path(), [])
+        s._run(self._job())
+        self.assertEqual(s.load_history()[0]["failed_ids"], {"12": s.MAX_EP_TRIES})
+        # 다시 되면 빠진 기록이 사라지고 모두 담긴다
+        self.fail_12 = None
+        s._run(self._job())
+        h = s.load_history()[0]
+        self.assertEqual((h["episode_ids"], h["failed_ids"]), ([10, 12], {}))
+
+    def test_failed_job_is_requeued(self):
+        """잠깐의 문제로 실패한 책은 조금 뒤 다시 (정해 둔 횟수까지), 그 밖의 실패는 바로 오류"""
+        s, f = self.s, self.f
+        job = s.enqueue("book", "example1", "책")
+        for n in range(len(s.JOB_RETRY_MIN)):
+            job["state"] = "running"
+            s._failed(job, f.BrunchError("HTTP 502", transient=True))
+            self.assertEqual((job["state"], job["tries"]), ("queued", n + 1))
+            self.assertGreater(job["not_before"], time.time())
+        job["state"] = "running"
+        s._failed(job, f.BrunchError("HTTP 502", transient=True))
+        self.assertEqual(job["state"], "error")
+        job2 = s.enqueue("book", "other1", "책2")
+        s._failed(job2, f.BrunchError("이 글은 브런치북에 묶여 있지 않습니다."))
+        self.assertEqual(job2["state"], "error")
+
+    def test_queue_survives_restart(self):
+        """대기 중이던 작업은 껐다 켜도 이어 받는다"""
+        s = self.s
+        s.enqueue("book", "example1", "책")
+        s.enqueue("bookof", ("abc", 10), "책2")
+        s.enqueue("article", ("abc", 12), "글")
+        saved = s._read_json(s._queue_path(), [])
+        self.assertEqual(len(saved), 3)
+        with s._LOCK:
+            s._JOBS.clear()                              # 꺼졌다 켜짐
+        self.assertEqual(s._restore_queue(), 3)
+        self.assertEqual(s._restore_queue(), 0)          # 이미 있으면 또 넣지 않음
+        got = {j["key"]: j["target"] for j in s._JOBS}
+        self.assertEqual(got, {"book:example1": "example1", "bookof:abc/10": ("abc", 10), "article:abc/12": ("abc", 12)})
+        self.assertTrue(all(j["state"] == "queued" for j in s._JOBS))
+
+
 @unittest.skipUnless(HAVE_REQUESTS, "requests 없음")
 class KavitaTest(unittest.TestCase):
     @classmethod

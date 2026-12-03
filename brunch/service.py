@@ -40,6 +40,8 @@ CHECK_MINUTES = (10, 20, 30, 40, 50, 60, 90, 120, 180, 360, 720, 1440)
 CHECK_HOURS = tuple(m // 60 for m in CHECK_MINUTES if m % 60 == 0)   # (예전 설정 값 - 화면은 분 단위)
 DEFAULT_CHECK_MIN = 360
 FIRST_CHECK_DELAY = 120   # 켠 뒤 처음 확인까지 (시작을 무겁게 하지 않게)
+JOB_RETRY_MIN = (5, 20, 60)   # 받기가 잠깐의 문제(연결·429·5xx)로 실패하면 이만큼(분) 뒤에 다시 - 횟수도 이만큼
+MAX_EP_TRIES = 3          # 빠진 회차를 다시 받아 보는 횟수 (넘으면 그 회차는 빼고 '최신'으로 본다)
 
 
 class ApiError(Exception):
@@ -200,16 +202,26 @@ def check_state():
 
 
 def watched(h):
-    """자동으로 새 글을 확인할 책: 브런치북이고, [자동 받기]가 켜져 있고, 완결이 아닌 것"""
-    return h.get("kind") == "book" and h.get("auto", True) is not False and h.get("status") != "COMPLETE"
+    """자동으로 새 글을 확인할 책: 브런치북이고, [자동 받기]가 켜져 있고, 완결이 아니거나 아직 다시 받아 볼 빠진 회차가 있는 것"""
+    return h.get("kind") == "book" and h.get("auto", True) is not False and (h.get("status") != "COMPLETE" or _retryable(h))
+
+
+def _retryable(h):
+    """받다가 빠졌지만 다시 받아 볼 회차 번호 (MAX_EP_TRIES번 안 됐으면)"""
+    return {int(k) for k, n in (h.get("failed_ids") or {}).items() if int(n or 0) < MAX_EP_TRIES}
 
 
 def _has_new(h, book):
     """받은 뒤 새로 발행된 회차가 있는지 (회차 번호를 기억해 둔 책은 번호로, 예전 기록은 회차 수로)"""
     now_ids = {int(e["article_no"]) for e in book["episodes"]}
     if h.get("episode_ids"):
-        return bool(now_ids - set(int(x) for x in h["episode_ids"]))
+        return bool(now_ids - set(int(x) for x in h["episode_ids"]) - _gave_up(h))
     return len(now_ids) > int(h.get("chapters") or 0) + len(h.get("skipped") or [])
+
+
+def _gave_up(h):
+    """여러 번 받아도 안 되는(삭제된 등) 회차 번호 - 더 다시 받지 않는다"""
+    return {int(k) for k, n in (h.get("failed_ids") or {}).items() if int(n or 0) >= MAX_EP_TRIES}
 
 
 def check_now(reason="자동"):
@@ -232,6 +244,9 @@ def check_now(reason="자동"):
             # 받은 목록에 보일 "브런치에 발행된 회차 수 / 마지막 회차" (EPUB에 다 들었는지)
             fields = {"checked_at": _now(), "check_error": "", "published": len(book["episodes"]),
                       "latest_title": (book["episodes"][-1].get("title") or "") if book["episodes"] else ""}
+            if h.get("failed_ids"):   # 목차에서 사라진 회차는 더 다시 받아 볼 것이 없다
+                ids = {str(e["article_no"]) for e in book["episodes"]}
+                fields["failed_ids"] = {k: v for k, v in h["failed_ids"].items() if str(k) in ids}
             if book.get("status") == "COMPLETE" and not new:
                 fields["status"] = "COMPLETE"   # 완결됐고 다 받았으면 더 확인하지 않는다
             _update_entry(h["id"], **fields)
@@ -277,7 +292,10 @@ def _public_history():
         item["watched"] = watched(h)
         item["exists"] = bool(h.get("file")) and os.path.isfile(h["file"])
         # EPUB 상태: missing(파일 없음) / queued(만드는 중) / behind(브런치에 새 회차가 있는데 아직 안 담음) / latest(최신 회차까지)
-        have = int(h.get("chapters") or 0) + len(h.get("skipped") or [])
+        if "failed_ids" in h:   # (2.90.1부터) 빠진 회차는 '아직 안 담음' - 다시 받아 볼 회차만
+            have = int(h.get("chapters") or 0) + len(_gave_up(h))
+        else:
+            have = int(h.get("chapters") or 0) + len(h.get("skipped") or [])
         published = int(h.get("published") or have)
         item["published"] = published
         item["latest_title"] = h.get("latest_title") or ""
@@ -321,16 +339,21 @@ def start(stop_event=None):
 def _loop(stop_event):
     started = time.time()
     try:
+        _restore_queue()
+    except Exception as e:  # noqa: BLE001
+        log.warning("브런치 대기열 되살리기 실패: %s", e)
+    try:
         migrate_layout()
     except Exception as e:  # noqa: BLE001
         log.warning("브런치 책 폴더 옮기기 실패: %s", e)
     while not (stop_event and stop_event.is_set()):
         job = None
         with _LOCK:
-            job = next((j for j in reversed(_JOBS) if j["state"] == "queued"), None)
+            now = time.time()
+            job = next((j for j in reversed(_JOBS) if j["state"] == "queued" and (j.get("not_before") or 0) <= now), None)
             if job:
                 job["state"] = "running"
-                job["started"] = time.time()
+                job["started"] = now
         if not job:
             if _check_due(started):
                 try:
@@ -346,10 +369,68 @@ def _loop(stop_event):
             _run(job)
             job["state"] = "done"
         except Exception as e:  # noqa: BLE001
-            log.warning("브런치 EPUB 받기 실패 (%s): %s", job.get("title") or job["key"], e)
-            job["state"], job["error"] = "error", str(e)
+            _failed(job, e)
         job["finished"] = time.time()
+        _save_queue()
         memtrim.release()   # 그림을 많이 담은 EPUB 뒤 쓰고 난 메모리를 OS에
+
+
+def _failed(job, e):
+    """받기 실패: 잠깐의 문제(연결 끊김·시간 초과·429·5xx·디스크 등)면 조금 뒤 다시 하도록 대기열에 되돌린다.
+    예전에는 한 번 실패하면 '오류'로 끝나, 특히 [모두 EPUB으로]로 넣은 책은 그대로 놓쳤다"""
+    tries = int(job.get("tries") or 0)
+    transient = getattr(e, "transient", False) or (isinstance(e, OSError) and not isinstance(e, fetch.BrunchError))
+    if transient and tries < len(JOB_RETRY_MIN):
+        wait = JOB_RETRY_MIN[tries]
+        job.update(state="queued", tries=tries + 1, not_before=time.time() + wait * 60, error="", done=0,
+                   note="%d분 뒤 다시 시도 (%d/%d): %s" % (wait, tries + 1, len(JOB_RETRY_MIN), str(e)[:200]))
+        log.info("브런치 EPUB 받기 실패 (%s): %s - %d분 뒤 다시", job.get("title") or job["key"], e, wait)
+        return
+    log.warning("브런치 EPUB 받기 실패 (%s): %s", job.get("title") or job["key"], e)
+    job["state"], job["error"] = "error", str(e)
+
+
+# ── 대기열 기억 (껐다 켜도 대기 중이던 책을 잃지 않게) ──
+def _queue_path():
+    return os.path.join(data_dir(), "queue.json")
+
+
+_QUEUE_KEYS = ("id", "key", "kind", "target", "title", "auto", "tries", "not_before", "added")
+
+
+def _save_queue():
+    with _LOCK:
+        pending = [{k: j.get(k) for k in _QUEUE_KEYS} for j in _JOBS if j["state"] in ("queued", "running")]
+        try:
+            _write_json(_queue_path(), pending)
+        except OSError as e:
+            log.warning("브런치 대기열을 저장하지 못했습니다: %s", e)
+
+
+def _restore_queue():
+    """지난번에 끝내지 못한 작업(대기·진행 중)을 다시 대기열에. 반환: 되살린 수"""
+    n = 0
+    for q in _read_json(_queue_path(), []):
+        if not isinstance(q, dict) or q.get("kind") not in ("book", "article", "bookof") or not q.get("key"):
+            continue
+        target = q.get("target")
+        if q["kind"] != "book":
+            try:
+                target = (str(target[0]), int(target[1]))
+            except (TypeError, ValueError, IndexError, KeyError):
+                continue
+        with _LOCK:
+            if any(j["key"] == q["key"] and j["state"] in ("queued", "running") for j in _JOBS):
+                continue
+            _JOBS.append({"id": q.get("id") or uuid.uuid4().hex[:12], "key": q["key"], "kind": q["kind"], "target": target,
+                          "title": q.get("title") or "", "state": "queued", "done": 0, "total": 0, "error": "",
+                          "note": "다시 켜져서 이어 받기", "added": q.get("added") or time.time(), "auto": bool(q.get("auto")),
+                          "tries": int(q.get("tries") or 0), "not_before": 0})
+        n += 1
+    if n:
+        log.info("브런치: 지난번에 끝내지 못한 작업 %d개를 다시 대기열에", n)
+        _save_queue()
+    return n
 
 
 def enqueue(kind, target, title="", auto=False):
@@ -359,6 +440,9 @@ def enqueue(kind, target, title="", auto=False):
     with _LOCK:
         for j in _JOBS:
             if j["key"] == key and j["state"] in ("queued", "running"):
+                if not auto and j.get("not_before"):   # 직접 누르면 다시 시도를 기다리지 않고 바로
+                    j["not_before"] = 0
+                    _WAKE.set()
                 return j
         job = {"id": uuid.uuid4().hex[:12], "key": key, "kind": kind, "target": target, "title": title,
                "state": "queued", "done": 0, "total": 0, "error": "", "note": "", "added": time.time(), "auto": auto}
@@ -366,6 +450,7 @@ def enqueue(kind, target, title="", auto=False):
         done = [j for j in _JOBS if j["state"] in ("done", "error")]
         for j in done[MAX_DONE_JOBS:]:   # (예전 deque(maxlen=50)은 완결작 모두 받기처럼 많이 넣으면 대기 중인 것까지 버렸다)
             _JOBS.remove(j)
+        _save_queue()
     if not (_STATE["thread"] and _STATE["thread"].is_alive()):
         start()
     _WAKE.set()
@@ -375,7 +460,7 @@ def enqueue(kind, target, title="", auto=False):
 def _have_all(key):
     """그 브런치북을 받아 두었고 파일도 있으며 완결이라 더 받을 회차가 없는지"""
     h = _entry_by_key(key)
-    return bool(h and h.get("status") == "COMPLETE" and h.get("file") and os.path.isfile(h["file"]))
+    return bool(h and h.get("status") == "COMPLETE" and h.get("file") and os.path.isfile(h["file"]) and not _retryable(h))
 
 
 def epub_state(items):
@@ -433,9 +518,10 @@ def bulk_complete(day="COMPLETE"):
                 st["pages"] += 1
                 for it in epub_state([x for x in res["items"] if x.get("url")]):
                     title = it.get("book_title") or ""
-                    if title in books:
+                    # 제목이 같은 다른 작가의 책을 놓치지 않게 (제목, 작가)로
+                    if (title, it.get("author") or "") in books:
                         continue
-                    books.add(title)
+                    books.add((title, it.get("author") or ""))
                     st["seen"] += 1
                     if it["epub"] in ("done", "queued"):
                         st["skipped"] += 1
@@ -575,12 +661,14 @@ def _run(job):
         meta, cover_url = None, ""
     job["total"] = len(eps)
     chapters, skipped, restricted, first_pub = [], [], 0, 0
+    got_ids, failed = [], {}   # EPUB에 담은 회차 / 빠진 회차(번호 -> 다시 받지 않아도 되는지)
     ep_dates = {}   # 회차(글 번호) -> 브런치에 발행된 날 (받은 날이 아니라)
     for ep in eps:
         try:
             art = c.article(ep["user_id"], ep["article_no"])
         except fetch.BrunchError as e:
             skipped.append("%s (%s)" % (ep.get("title") or ep["article_no"], e))
+            failed[int(ep["article_no"])] = not e.transient   # 404(삭제·비공개) 등은 다시 받아도 안 된다
             job["done"] += 1
             continue
         if meta is None:   # 글 하나 받기: 글 제목이 책 제목
@@ -592,6 +680,7 @@ def _run(job):
             first_pub = art["publish_time"]
         if art.get("publish_time"):
             ep_dates[int(ep["article_no"])] = _pub_day(art["publish_time"])
+        got_ids.append(int(ep["article_no"]))
         chapters.append({"num": ep.get("num") or "", "title": art["title"] or ep.get("title") or "",
                          "subtitle": art["subtitle"], "url": art["url"], "restricted": art["restricted"],
                          "published": _pub_day(art.get("publish_time")),
@@ -599,7 +688,8 @@ def _run(job):
         job["done"] += 1
         job["note"] = "%d/%d화 · 그림 %d장" % (job["done"], job["total"], len(images))
     if not chapters:
-        raise fetch.BrunchError("받은 글이 없습니다: " + "; ".join(skipped[:3]))
+        raise fetch.BrunchError("받은 글이 없습니다: " + "; ".join(skipped[:3]),
+                                transient=any(not permanent for permanent in failed.values()))
     if cover_url:
         cover = c.get_image(cover_url)
     final = target_path(settings, meta["author"], meta["title"])
@@ -630,6 +720,10 @@ def _run(job):
         raise
     size = os.path.getsize(final)
     old = _entry_by_key(job["key"])
+    # 빠진 회차: 몇 번째 실패인지 (다음 새 글 확인에서 MAX_EP_TRIES번까지 다시 받아 본다)
+    prev = {str(k): int(v or 0) for k, v in ((old or {}).get("failed_ids") or {}).items()}
+    failed_ids = {str(k): (MAX_EP_TRIES if permanent else prev.get(str(k), 0) + 1) for k, permanent in failed.items()}
+    keys = {int(e["article_no"]): "%s/%s" % (e.get("user_id") or "", int(e["article_no"])) for e in eps}
     if old and old.get("file"):   # 예전 위치(예전 작가 폴더·바뀐 제목)에 받은 파일은 치운다
         _remove_book_file(old["file"], keep=final)
     # 덮어쓴 책은 '수정'으로 넘긴다 - '추가'로 넘기면 같은 경로가 이미 BookOasis에 있어 '이미 등록된 파일'로 건너뛰어
@@ -639,8 +733,9 @@ def _run(job):
              "url": meta["url"], "chapters": len(chapters), "images": len(images), "restricted": restricted,
              "skipped": skipped, "status": meta.get("status") or "", "file": final, "file_name": os.path.basename(final),
              "size": size, "scan": scan, "at": _now(), "checked_at": _now(),
-             "episode_ids": [int(e["article_no"]) for e in eps], "auto": job["kind"] == "book",
-             "episode_keys": ["%s/%s" % (e.get("user_id") or "", int(e["article_no"])) for e in eps],
+             # EPUB에 실제로 담은 회차만 (예전에는 빠진 회차도 넣어, 받지 못한 회차를 다시 받지 않고 놓쳤다)
+             "episode_ids": got_ids, "auto": job["kind"] == "book", "failed_ids": failed_ids,
+             "episode_keys": [keys[i] for i in got_ids],
              "published": len(eps), "latest_title": (eps[-1].get("title") or "") if eps else "",
              "yaml": yaml_ok, "layout": LAYOUT,
              # 브런치에 발행된 날 (at·checked_at은 받은 때·확인한 때)
