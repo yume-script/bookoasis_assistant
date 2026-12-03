@@ -111,7 +111,7 @@
             list.appendChild(h('div', { class: 'br-row' },
                 h('span', { class: `br-state ${j.state}`, text: STATE_TEXT[j.state] || j.state }),
                 h('div', { class: 'br-row-main' },
-                    h('span', { class: 'br-row-title', text: (j.auto ? '[새 글] ' : '') + (j.title || j.key) }),
+                    h('span', { class: 'br-row-title', text: (j.auto ? (j.kind === 'bookof' ? '[새 책] ' : '[새 글] ') : '') + (j.title || j.key) }),
                     h('span', { class: 'br-row-sub' + (j.state === 'error' ? ' error-text' : ''), text: j.error || j.note || (j.kind === 'book' ? '브런치북' : j.kind === 'bookof' ? '브런치북 (완결작 모두 받기)' : '글 하나') })),
                 j.state === 'running' ? h('div', { class: 'br-bar' }, h('div', { style: `width:${pct}%` })) : null));
         });
@@ -133,6 +133,7 @@
     // ── 연재 목록 ──
     const DAYS = [['MONDAY', '월'], ['TUESDAY', '화'], ['WEDNESDAY', '수'], ['THURSDAY', '목'], ['FRIDAY', '금'], ['SATURDAY', '토'], ['SUNDAY', '일'], ['COMPLETE', '완결']];
     const SORTS = [['PUBLISH_TIME', '최신순'], ['LIKE_COUNT', '라이킷순'], ['DONATION_TOTAL_AMOUNT', '응원순']];
+    const DAY_SHORT = Object.fromEntries(DAYS);
     const browse = { day: DAYS[(new Date().getDay() + 6) % 7][0], sort: 'PUBLISH_TIME' };
     function renderBrowse(pane) {
         if (pane.dataset.ready) return;
@@ -151,7 +152,8 @@
             const label = bulkLabel();
             if (!confirm(`${label} 브런치북을 모두 EPUB으로 만들까요?\n최신 회차까지 받아 둔 책은 건너뛰고, 새 회차가 빠진 책은 다시 받아 합칩니다. 한 권씩 차례로 받습니다 (책이 많으면 오래 걸립니다).`)) return;
             await post('api/brunch/bulk-complete', { day: browse.day });
-            toast(`${label} 목록을 모아 받기 대기열에 넣는 중입니다. 맨 위 [받기 진행]에서 보세요.`, 'success', 6000);
+            toast(`${label} 목록을 모아 받기 대기열에 넣는 중입니다. 맨 위 [받기 진행]에서 보세요.`
+                + (browse.day !== 'COMPLETE' ? ` 이 요일에 새로 시작하는 연재도 앞으로 자동으로 받습니다 (설정 탭에서 끌 수 있음).` : ''), 'success', 8000);
             refresh();
         }));
         let next = '';
@@ -381,7 +383,8 @@
         }));
         const text = !s.auto_check ? '새 글 자동 받기가 꺼져 있습니다 (설정 탭).'
             : `새 글 자동 받기: ${fmtMin(s.check_minutes || s.check_hours * 60)}마다` + (c.last ? ` · 마지막 확인 ${fmtTime(c.last)}` + (c.found ? ` (새 글 ${c.found}권)` : '') : '')
-              + (c.next ? ` · 다음 확인 ${fmtTime(c.next)}` : '') + (c.error ? ` · 실패: ${c.error}` : '');
+              + (c.next ? ` · 다음 확인 ${fmtTime(c.next)}` : '') + (c.error ? ` · 실패: ${c.error}` : '')
+              + ((s.auto_days || []).length ? ` · 새 연재도 받는 요일: ${s.auto_days.map((d) => DAY_SHORT[d] || d).join('·')}` : '');
         return h('div', { class: 'toolbar' }, h('span', { class: 'field-hint', text }), btn);
     }
 
@@ -395,13 +398,16 @@
         const byAuthor = h('input', { type: 'checkbox', checked: s.by_author });
         const autoIn = h('input', { type: 'checkbox', checked: s.auto_check });
         const yamlIn = h('input', { type: 'checkbox', checked: s.kavita_yaml !== false });
+        const dayIns = DAYS.filter(([d]) => d !== 'COMPLETE').map(([d, label]) => [d, label,
+            h('input', { type: 'checkbox', checked: (s.auto_days || []).includes(d) })]);
         const hoursSel = h('select', { class: 'select', style: 'width:auto' },
             (state.check_minutes || [10, 20, 30, 60, 120, 180, 360, 720, 1440]).map((n) => h('option', { value: String(n), text: `${fmtMin(n)}마다`,
                 selected: n === (s.check_minutes || s.check_hours * 60) })));
         const save = h('button', { class: 'btn btn-accent', type: 'button' }, icon('floppy-disk'), ' 저장');
         save.addEventListener('click', () => busy(save, async () => {
             state = await post('api/brunch/settings', { save_dir: dirIn.value.trim(), by_author: byAuthor.checked,
-                auto_check: autoIn.checked, check_minutes: Number(hoursSel.value), kavita_yaml: yamlIn.checked });
+                auto_check: autoIn.checked, check_minutes: Number(hoursSel.value), kavita_yaml: yamlIn.checked,
+                auto_days: dayIns.filter(([, , el]) => el.checked).map(([d]) => d) });
             toast('저장했습니다.', 'success');
             renderSettings(pane);
         }));
@@ -418,6 +424,10 @@
                 h('div', { class: 'toolbar' }, h('label', { class: 'check' }, autoIn, ' 받은 연재 중 브런치북에 새 글이 오르면 자동으로 받기'), hoursSel),
                 h('span', { class: 'field-hint', text: '정한 간격마다 받은 목록의 연재 중인 브런치북을 확인해, 발행된 회차가 늘었으면 새 회차까지 담아 다시 받아 덮어씁니다 '
                     + '(저장 폴더가 보관함 안이면 BookOasis 스캔도 다시). 책마다 [받은 목록 > 자동 받기]로 끌 수 있고, 완결된 책은 확인하지 않습니다.' })),
+            h('div', { class: 'field' }, h('span', { class: 'field-label', text: '요일 연재 새 책도 자동으로 받기' }),
+                h('div', { class: 'toolbar' }, dayIns.map(([, label, el]) => h('label', { class: 'check' }, el, ` ${label}`))),
+                h('span', { class: 'field-hint', text: '고른 요일은 새 글 확인 때 그 요일 연재 목록도 훑어, 아직 받지 않은 브런치북(그날 새로 시작한 연재 포함)을 받습니다. '
+                    + '그 요일 당일과, 자정이 지난 뒤 한 번 더(늦게 오른 글) 확인합니다. [○요일 연재 모두 EPUB으로]를 누르면 그 요일이 켜집니다. 위 "새 글 자동 받기"가 켜져 있어야 동작합니다.' })),
             h('div', { class: 'toolbar' }, save)),
         h('div', { class: 'card' }, h('b', { text: '알아 두기' }),
             h('p', { class: 'field-hint', text: '브런치북 하나 = EPUB 한 권입니다. 발행된 회차가 차례대로 장이 되고, 목차·표지·책 정보(소개·원문 주소)와 본문 그림이 함께 들어갑니다. '

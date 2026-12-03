@@ -155,7 +155,7 @@ class ServiceTest(unittest.TestCase):
         s = self.s
         with self.assertRaises(ValueError):
             s.clean_settings({"save_dir": "relative/dir"})
-        self.assertEqual(s.clean_settings({"save_dir": "/a/b/../c", "by_author": False}), {"save_dir": "/a/c", "by_author": False, "auto_check": True, "check_minutes": 360, "kavita_yaml": True})
+        self.assertEqual(s.clean_settings({"save_dir": "/a/b/../c", "by_author": False}), {"save_dir": "/a/c", "by_author": False, "auto_check": True, "check_minutes": 360, "kavita_yaml": True, "auto_days": []})
         self.assertEqual(s.safe_name('a/b:c*?"d.'), "a b c d")
         self.assertEqual(s.safe_name("..."), "브런치")
         p = s.target_path({"save_dir": "/books", "by_author": True}, "작가/이름", "책 제목")
@@ -302,8 +302,63 @@ class BulkDayTest(unittest.TestCase):
             self.assertEqual(queued, [("bookof", ("a", 1), "책A")])        # 책B는 최신까지 받음, 책A는 한 번만
             self.assertEqual((s._BULK["label"], s._BULK["seen"], s._BULK["skipped"]), ("수요일", 2, 1))
             self.assertTrue(st)
+            self.assertIn("WEDNESDAY", s.load_settings()["auto_days"])   # 그 요일 새 책도 자동으로
         finally:
             s._client, s.enqueue, s.epub_state = orig
+            s.set_auto_day("WEDNESDAY", False)
+
+    def test_auto_day_picks_up_new_books(self):
+        """요일 연재 자동 받기: 켠 요일의 오늘 목록에서 아직 받지 않은 책(새로 시작한 연재)을 대기열에.
+        받아 둔 책의 새 회차(old)는 새 글 확인이 맡으니 건너뛴다. 어제 요일은 자정이 지난 뒤 한 번만"""
+        from brunch import service as s
+        from datetime import datetime as real_dt
+
+        def it(book, no):
+            return {"book_title": book, "title": "%d화" % no, "author": "갑", "url": "https://brunch.co.kr/@@a/%d" % no,
+                    "user_id": "a", "article_no": no, "publish_time": 1}
+        asked, queued = [], []
+
+        class FakeClient:
+            def list(self, day, sort="", next_url=None):
+                asked.append(day)
+                return {"items": [it("새 연재", 1), it("받은 책", 2), it("받는 중", 3)], "more": False, "next_url": ""}
+
+        class FakeDT(real_dt):   # 2026-12-03 목요일 오후
+            @classmethod
+            def now(cls, tz=None):
+                return real_dt(2026, 12, 3, 15, 0)
+        state = {"새 연재": "", "받은 책": "old", "받는 중": "queued"}
+        orig = (s.enqueue, s.epub_state, s.datetime)
+        s.enqueue = lambda kind, target, title, **kw: queued.append((kind, target, title, kw.get("auto")))
+        s.epub_state = lambda items: [dict(x, epub=state[x["book_title"]]) for x in items]
+        s.datetime = FakeDT
+        saved = s._read_json(s._settings_path(), {})
+        try:
+            self.assertEqual(s._check_days(FakeClient()), (0, {}))      # 켠 요일이 없으면 아무것도
+            s._write_json(s._settings_path(), dict(saved, auto_days=["THURSDAY", "WEDNESDAY", "MONDAY"]))
+            n, days = s._check_days(FakeClient())
+            self.assertEqual(asked, ["THURSDAY", "WEDNESDAY"])          # 오늘 + 자정 뒤 어제 한 번 (월요일은 아님)
+            self.assertEqual(n, 2)
+            self.assertEqual(queued[0], ("bookof", ("a", 1), "새 연재", True))
+            s._write_json(s._check_path(), {"days": days})
+            del asked[:]
+            s._check_days(FakeClient())
+            self.assertEqual(asked, ["THURSDAY"])                       # 어제는 이미 훑음
+        finally:
+            s.enqueue, s.epub_state, s.datetime = orig
+            s._write_json(s._settings_path(), saved)
+            s._write_json(s._check_path(), {})
+
+    def test_settings_keep_auto_days(self):
+        from brunch import service as s
+        saved = s._read_json(s._settings_path(), {})
+        try:
+            s._write_json(s._settings_path(), s.clean_settings({"auto_days": ["thursday", "FUNDAY", "MONDAY"]}))
+            self.assertEqual(s.load_settings()["auto_days"], ["MONDAY", "THURSDAY"])
+            s._write_json(s._settings_path(), s.clean_settings({"by_author": True}))   # 칸을 안 보내면 그대로
+            self.assertEqual(s.load_settings()["auto_days"], ["MONDAY", "THURSDAY"])
+        finally:
+            s._write_json(s._settings_path(), saved)
 
 
 class AutoCheckTest(unittest.TestCase):
@@ -617,6 +672,27 @@ class MissedEpubTest(unittest.TestCase):
         got = {j["key"]: j["target"] for j in s._JOBS}
         self.assertEqual(got, {"book:example1": "example1", "bookof:abc/10": ("abc", 10), "article:abc/12": ("abc", 12)})
         self.assertTrue(all(j["state"] == "queued" for j in s._JOBS))
+
+    def test_finished_jobs_survive_restart(self):
+        """받기 진행의 끝난 줄(성공·실패)도 껐다 켜면 남는다 - 다시 받지는 않는다. 실패한 줄은 성공한 줄에 밀려 사라지지 않는다"""
+        s = self.s
+        ok = s.enqueue("book", "example1", "받은 책")
+        bad = s.enqueue("book", "other1", "실패한 책")
+        ok.update(state="done", note="3화", finished=1)
+        bad.update(state="error", error="브런치가 응답하지 않습니다", finished=1)
+        s._save_queue()
+        with s._LOCK:
+            s._JOBS.clear()
+        self.assertEqual(s._restore_queue(), 0)          # 다시 받을 것은 없음
+        got = {j["title"]: (j["state"], j["error"] or j["note"]) for j in s._JOBS}
+        self.assertEqual(got, {"받은 책": ("done", "3화"), "실패한 책": ("error", "브런치가 응답하지 않습니다")})
+        s._restore_queue()
+        self.assertEqual(len(s._JOBS), 2)                # 두 번 되살려도 겹치지 않음
+        for i in range(s.MAX_DONE_JOBS + 5):
+            s.enqueue("book", "b%d" % i, "책%d" % i)["state"] = "done"
+        s._prune_jobs()
+        self.assertEqual(sum(j["state"] == "done" for j in s._JOBS), s.MAX_DONE_JOBS)
+        self.assertTrue(any(j["state"] == "error" for j in s._JOBS))
 
 
 @unittest.skipUnless(HAVE_REQUESTS, "requests 없음")
