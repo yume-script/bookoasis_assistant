@@ -18,7 +18,6 @@ GitHub murianwind/webtoon-manager(네이버웹툰 무료 회차 자동 구독/�
 """
 import json
 import os
-import re
 import threading
 import time
 

@@ -8,6 +8,7 @@
 설정은 .env (env.example 참고). 모듈은 WTM_ENABLED / GDW_ENABLED / MINI_ENABLED로 켜고 끈다 (웹툰 다운로더가 기본·첫 화면).
 각 모듈의 무거운 일은 따로 도는 작업 프로세스가 한다 (웹툰: wtm/worker_main.py, 드라이브 감시: worker.py).
 """
+import importlib.util
 import ipaddress
 import logging
 import os
@@ -63,9 +64,7 @@ def check_wtm():
         problems += 0 if ok else 1
     print(f"  쿠키          : 네이버 {'있음' if cfg.get('NAVER_COOKIE_JSON') else '없음'} · "
           f"카카오 {kakao_accounts_text(cfg)}")
-    try:
-        import requests  # noqa: F401
-    except ImportError:
+    if importlib.util.find_spec("requests") is None:
         print("  ✗ requests가 없습니다: pip install -r requirements.txt")
         problems += 1
     return problems

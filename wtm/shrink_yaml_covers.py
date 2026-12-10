@@ -10,6 +10,7 @@
 서비스를 멈추지 않아도 된다 (파일을 통째로 바꿔 넣으므로 읽는 쪽이 반쯤 쓴 파일을 보지 않음).
 Pillow가 필요하다: venv/bin/pip install Pillow
 """
+import importlib.util
 import json
 import os
 import sys
@@ -68,9 +69,7 @@ def main(argv):
     apply = "--apply" in argv
     nums = [a for a in argv if a.isdigit()]
     width = int(nums[0]) if nums else (ky.cover_width() or 300)
-    try:
-        import PIL  # noqa: F401
-    except ImportError:
+    if importlib.util.find_spec("PIL") is None:
         print("Pillow가 없습니다: venv/bin/pip install Pillow")
         return 1
     cfg = host.load_settings()
