@@ -12,6 +12,7 @@
   책마다 [자동 받기]를 끌 수 있고, 완결된 책은 확인하지 않는다.
 설정·기록: DATA_DIR/brunch/ (settings.json, history.json, check.json)
 """
+import importlib.util
 import json
 import logging
 import os
@@ -374,9 +375,7 @@ def _check_days(c):
 
 
 def start(stop_event=None):
-    try:
-        import requests  # noqa: F401
-    except ImportError:
+    if importlib.util.find_spec("requests") is None:
         log.warning("requests가 없어 브런치 EPUB 받기를 켜지 못했습니다: pip install -r requirements.txt")
         return False
     with _LOCK:

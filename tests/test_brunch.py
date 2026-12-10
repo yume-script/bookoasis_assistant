@@ -3,6 +3,7 @@
 
 브런치에는 붙지 않는다 (예시 HTML로 목차·본문 읽기, EPUB 만들기, 받기 흐름을 확인).
 """
+import importlib.util
 import os
 import time
 import shutil
@@ -19,11 +20,7 @@ TMP = tempfile.mkdtemp(prefix="brunch-test-")
 os.environ.setdefault("GDW_ENV_FILE", os.path.join(TMP, ".env"))
 os.environ.setdefault("DATA_DIR", os.path.join(TMP, "data"))
 
-try:
-    import requests  # noqa: F401
-    HAVE_REQUESTS = True
-except ImportError:
-    HAVE_REQUESTS = False
+HAVE_REQUESTS = importlib.util.find_spec("requests") is not None
 
 BOOK_PAGE = """<html><head>
 <meta property="og:title" content="[연재 브런치북] 예시 &amp; 책">
