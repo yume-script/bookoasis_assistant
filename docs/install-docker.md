@@ -4,7 +4,7 @@
 > 가상환경으로 설치하려면 → [install-venv.md](install-venv.md) · 설치한 뒤 화면 설정 → [setup-guide.md](setup-guide.md)
 
 > ⚠️ **가능하면 가상환경 설치를 쓰세요.** 도커에서는 ① 웹툰 저장 경로를 **BookOasis 컨테이너와 같은 경로**로 마운트해야 하고,
-> ② rclone 마운트는 `:rslave`로 전파해야 하며, ③ 컨테이너 안의 `127.0.0.1`은 호스트가 아니고, ④ 받은 파일이 root 소유가 되며,
+> ② rclone 마운트는 `:rslave`로 전파해야 하며, ③ 컨테이너 안의 `127.0.0.1`은 호스트가 아니고, ④ 저장 경로를 컨테이너 사용자(`PUID`, 기본 1000)가 쓸 수 있어야 하며,
 > ⑤ 업데이트할 때마다 이미지를 다시 만들어야 합니다. 아래는 도커만 쓸 수 있는 환경을 위한 방법입니다.
 
 ---
@@ -143,7 +143,11 @@ docker compose up -d --build
 docker image prune -f        # 옛 이미지 정리 (선택)
 ```
 
-`.env`와 `data/`는 볼륨이라 그대로 이어집니다. 새 패키지(aiohttp·telethon 등)도 빌드할 때 자동으로 들어갑니다.
+`.env`와 `data/`는 볼륨이라 그대로 이어집니다. 새 패키지도 빌드할 때 자동으로 들어갑니다.
+
+> 2.90.3부터 컨테이너는 root가 아니라 `PUID`:`PGID`(기본 1000:1000)로 돕니다. 처음 시작할 때 `data/`·`.env`의 소유자를 바꾸고,
+> 저장 경로·임시 폴더·rclone.conf 폴더에 쓸 수 없으면 시작 로그에 경고를 남깁니다 (아래 "자주 막히는 곳"). rclone은 공식 이미지의
+> 정해진 버전에서 가져옵니다(`Dockerfile`의 `RCLONE_IMAGE`).
 
 ---
 
@@ -165,7 +169,7 @@ docker compose start
 | BookOasis에 회차가 안 잡힘 | 저장 경로가 두 컨테이너에서 같은 경로로 보이는지: `docker exec bookoasis_assistant ls /mnt/gds2/webtoon` 과 BookOasis 컨테이너의 같은 명령 |
 | rclone 마운트가 컨테이너 안에서 비어 보임 | 마운트보다 컨테이너가 먼저 떴습니다. 볼륨에 `:rslave` 붙이고 `docker compose restart` |
 | 시간이 9시간 어긋남 | compose의 `TZ: Asia/Seoul`을 지우지 마세요 |
-| 받은 파일이 root 소유 | compose의 `user: "1000:1000"`을 켜고 `data/`, `.env`, 저장 경로·임시 폴더 소유자를 같게 |
+| 시작 로그에 "쓸 수 없습니다" 경고·받기 실패 | 컨테이너는 `PUID`:`PGID`(기본 1000:1000)로 돕니다(2.90.3부터). `data/`·`.env`는 시작할 때 자동으로 맞추지만, 저장 경로·임시 폴더·rclone.conf 폴더는 그 사용자가 쓸 수 있게 소유자를 맞추세요 (`sudo chown -R 1000:1000 /opt/wtm_tmp` 등, rclone 마운트면 `--allow-other --uid 1000 --gid 1000`). 맞추기 어려우면 compose에 `PUID: 0`(예전처럼 root) |
 | 드라이브 감시가 호스트의 rclone rc(127.0.0.1:5572)·BookOasis에 못 붙음 | 컨테이너의 127.0.0.1은 호스트가 아닙니다. `network_mode: host`(그때 `ports:` 지움)가 가장 간단 |
 | 화면에서 바꾼 값이 안 먹음 | compose `environment:`에 같은 키가 있으면 그게 이깁니다. 화면에서 바꿀 값은 거기 적지 마세요 |
 | 업데이트했는데 그대로 | `--build`를 빼먹음. `docker compose up -d --build` |

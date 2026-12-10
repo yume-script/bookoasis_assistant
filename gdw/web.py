@@ -21,6 +21,7 @@
 RPC는 Content-Type: application/json만 받는다 → 다른 사이트의 폼 전송(CSRF)으로는 호출할 수 없다.
 """
 import json
+import ipaddress
 import logging
 import mimetypes
 import os
@@ -155,16 +156,14 @@ def _fetch_latest():
 _wake = {"count": 0, "last": 0.0, "from": ""}
 
 
-def _wake_token_ok(headers, query):
+def _wake_token_ok(headers):
+    """토큰은 머리글로만 (Authorization: Bearer … 또는 X-Wake-Token). 주소 뒤 ?token=은 프록시·접속 기록에 남아서 받지 않는다."""
     import hmac
     expect = config.env("GDW_WAKE_TOKEN", "").strip()
     if not expect:
         return False
     given = (headers.get("Authorization") or "").strip()
     given = given[7:].strip() if given.lower().startswith("bearer ") else (headers.get("X-Wake-Token") or "").strip()
-    if not given:
-        from urllib.parse import parse_qs
-        given = (parse_qs(query).get("token") or [""])[0]
     return bool(given) and hmac.compare_digest(given.encode(), expect.encode())
 
 
@@ -219,8 +218,54 @@ def lib3d_url():
     return url + "/library3d" if url and not url.endswith("/library3d") else url
 
 
+def _ip_list(text):
+    out = []
+    for part in re.split(r"[\s,;]+", str(text or "")):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            out.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            log.warning("TRUSTED_PROXIES의 '%s'은(는) IP/대역이 아니라서 뺍니다", part)
+    return out
+
+
+def trusted_proxies():
+    """X-Forwarded-For를 믿을 리버스 프록시 (.env TRUSTED_PROXIES, 쉼표로 여럿·대역 가능). 기본은 이 컴퓨터(127.0.0.1, ::1)"""
+    raw = config.env("TRUSTED_PROXIES", None)
+    return _ip_list("127.0.0.1,::1" if raw is None else raw)
+
+
+def _in(ip, nets):
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if getattr(addr, "ipv4_mapped", None):
+        addr = addr.ipv4_mapped
+    return any(addr in n for n in nets)
+
+
+def client_ip(peer, forwarded, nets=None):
+    """실제 손님 IP: 바로 붙은 쪽(peer)이 믿는 프록시일 때만 X-Forwarded-For를 오른쪽부터 보며 믿는 프록시가 아닌 첫 주소.
+    믿지 않는 곳에서 온 X-Forwarded-For는 무시한다 (아무나 머리글을 바꿔 로그인 제한을 피하지 못하게)."""
+    nets = trusted_proxies() if nets is None else nets
+    ip = peer or "?"
+    if not _in(ip, nets):
+        return ip
+    for hop in reversed([h.strip() for h in str(forwarded or "").split(",") if h.strip()]):
+        if not _in(hop, nets):
+            try:
+                return str(ipaddress.ip_address(hop))
+            except ValueError:
+                return ip   # 이상한 값이면 프록시 주소로 (모두 한 묶음으로 제한된다)
+    return ip
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "bookoasis_assistant"
+    timeout = 30   # 요청을 아주 느리게 보내며 연결(스레드)을 붙잡아 두지 못하게
     svc = None  # make_server에서 지정 (드라이브 변경 감시를 끄면 None)
 
     def log_message(self, fmt, *args):  # 접근 로그는 디버그로만 (화면이 15초마다 상태를 묻는다)
@@ -446,7 +491,7 @@ class Handler(BaseHTTPRequestHandler):
                           "text/html; charset=utf-8")
 
     def _wake(self):
-        """POST|GET /api/gdw/wake - Authorization: Bearer <GDW_WAKE_TOKEN> (또는 ?token=). 본문은 읽고 버린다."""
+        """POST|GET /api/gdw/wake - Authorization: Bearer <GDW_WAKE_TOKEN> (또는 X-Wake-Token 머리글). 본문은 읽고 버린다."""
         try:
             length = min(int(self.headers.get("Content-Length") or 0), MAX_BODY)
             if length:
@@ -455,7 +500,10 @@ class Handler(BaseHTTPRequestHandler):
             pass
         if not config.env("GDW_WAKE_TOKEN", "").strip():
             return self._send(404, {"success": False, "error": "외부 알림 받기가 꺼져 있습니다 (.env의 GDW_WAKE_TOKEN)."})
-        if not _wake_token_ok(self.headers, self.path.split("?", 1)[1] if "?" in self.path else ""):
+        if not _wake_token_ok(self.headers):
+            if "token=" in self.path.partition("?")[2]:
+                return self._send(401, {"success": False, "error": "토큰은 주소(?token=)가 아니라 머리글 Authorization: Bearer <토큰>으로 보내세요 "
+                                                                    "(주소에 넣으면 프록시·접속 기록에 남습니다)."})
             return self._send(401, {"success": False, "error": "토큰이 맞지 않습니다."})
         if not modules()["gdw"]:
             return self._send(404, {"success": False, "error": "드라이브 변경 감시가 꺼져 있습니다 (GDW_ENABLED)."})
@@ -573,7 +621,7 @@ class Handler(BaseHTTPRequestHandler):
         fail = lambda code, msg: self._send(code, {"success": False, "error": msg})  # noqa: E731
         try:
             if path == "/api/auth/login":
-                ip = self.client_address[0] if self.client_address else "?"
+                ip = client_ip(self.client_address[0] if self.client_address else "?", self.headers.get("X-Forwarded-For"))
                 if auth.throttled(ip):
                     return fail(429, "로그인 실패가 너무 많습니다. 10분 뒤에 다시 시도하세요.")
                 found = auth.verify_password(body.get("username"), str(body.get("password") or ""))
@@ -587,7 +635,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/auth/setup":  # 사용자가 하나도 없을 때만: 첫 관리자 만들기
                 if not auth.needs_setup():
                     return fail(403, "이미 관리자 계정이 있습니다.")
-                auth.create_user(body.get("username"), str(body.get("password") or ""))
+                auth.create_user(body.get("username"), str(body.get("password") or ""), first=True)
                 found = auth.find_user(body.get("username"))
                 return self._send(200, {"success": True, "user": auth.public_user(found)},
                                   extra={"Set-Cookie": self._session_cookie(found, bool(body.get("remember")))})
@@ -595,8 +643,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"success": True},
                                   extra={"Set-Cookie": f"{auth.COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"})
             if path == "/api/auth/password":  # 내 비밀번호 바꾸기: 다른 기기의 로그인은 끊기고 이 기기는 새 쿠키
+                key = "pw:" + user["username"].lower()   # 쿠키를 훔친 사람이 지금 비밀번호를 무작위로 맞혀 보지 못하게
+                if auth.throttled(key):
+                    return fail(429, "비밀번호 확인 실패가 너무 많습니다. 10분 뒤에 다시 시도하세요.")
                 if not auth.verify_password(user["username"], str(body.get("current") or "")):
+                    auth.record_failure(key)
+                    time.sleep(0.5)
                     return fail(400, "지금 비밀번호가 틀렸습니다.")
+                auth.clear_failures(key)
                 changed = auth.set_password(user["username"], str(body.get("new") or ""))
                 return self._send(200, {"success": True}, extra={"Set-Cookie": self._session_cookie(changed, True)})
             if path == "/api/users":

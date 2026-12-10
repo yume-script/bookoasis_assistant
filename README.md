@@ -78,8 +78,11 @@ journalctl -u bookoasis_assistant -n 30 --no-pager
 ## 설치 (도커)
 > ★★★ **도커 설치는 절대로 권장하지 않습니다.** ★★★
 > 가능하면 위의 **"설치 (서버에 직접)"**(venv + systemd)로 설치하세요. 도커에서는 저장 경로를 BookOasis와 같은 경로로 맞춰야 하고,
-> rclone 마운트 전파(`:rslave`), 컨테이너 안 `127.0.0.1` 문제, 파일 소유자(root), 업데이트할 때마다 이미지 재빌드 등
+> rclone 마운트 전파(`:rslave`), 컨테이너 안 `127.0.0.1` 문제, 파일 소유자·쓰기 권한, 업데이트할 때마다 이미지 재빌드 등
 > 막히는 곳이 많습니다. 아래 방법은 도커만 쓸 수 있는 환경을 위한 참고용입니다.
+>
+> 컨테이너는 root가 아니라 `PUID`:`PGID`(기본 `1000:1000`)로 돕니다(2.90.3부터). `data/`·`.env`는 시작할 때 그 사용자 것으로 맞추고,
+> 저장 경로·임시 폴더·rclone.conf 폴더는 그 사용자가 쓸 수 있어야 합니다(못 쓰면 시작 로그에 경고). 어려우면 compose에 `PUID: 0`.
 
 ### 1. 준비
 ```bash
@@ -457,6 +460,8 @@ Plex 라이브러리·rclone 드라이브의 새 동영상을 텔레그램 채�
   왼쪽 아래 계정 줄에서 비밀번호 변경·로그아웃, **설정 > 사용자**에서 사용자 추가·삭제·비밀번호 재설정을 합니다(모두 관리자).
   예전 HTTP Basic 인증의 `WEB_USER`/`WEB_PASSWORD`는 첫 실행 때 그대로 첫 계정이 되므로 같은 아이디·비밀번호로 로그인하면 됩니다.
   비밀번호를 바꾸면 다른 기기의 로그인은 끊깁니다. 로그인 실패가 IP마다 10분에 10번을 넘으면 잠시 막습니다.
+  리버스 프록시 뒤라면 `.env`의 `TRUSTED_PROXIES`(기본 `127.0.0.1,::1`)에 든 프록시가 보낸 `X-Forwarded-For`로 손님 IP를 가립니다(2.90.3).
+  비밀번호 변경의 '현재 비밀번호' 확인도 계정마다 같은 제한을 겁니다. 텔레그램 봇 토큰·웹훅 주소는 오류 문장·기록에 `***`로 가려 남깁니다.
 - **MCP 서버**: Claude Code·Claude Desktop 같은 MCP 클라이언트가 `POST /mcp`(Streamable HTTP, `Authorization: Bearer <MCP_TOKEN>`)로 붙습니다.
   **설정 > MCP**에서 [켜기]를 누르면 토큰이 `.env`의 `MCP_TOKEN`에 저장되고, 연결 명령(Claude Code)과 설정(Claude Desktop, `mcp-remote`)이 나옵니다.
   도구: `gdw_status`·`gdw_events`·`gdw_log`·`gdw_schedules`(조회), `gdw_request_path`(경로 직접 반영)·`gdw_retry`·`gdw_poll_now`·`gdw_worker`,
@@ -510,7 +515,7 @@ Plex 라이브러리·rclone 드라이브의 새 동영상을 텔레그램 채�
 4. Deploy 후 Drive에 파일을 하나 올려 보고, 감시 화면의 로그에서 바로 확인되는지 봅니다.
    주소 확인: `curl -X POST -H "Authorization: Bearer <값>" https://<주소>/api/gdw/wake` → `{"success": true, …}`
 
-관리 화면이 인터넷에서 열려 있어야 합니다(리버스 프록시 등). 토큰 없이 부르면 401, `GDW_WAKE_TOKEN`이 비어 있으면 404로 거절합니다.
+관리 화면이 인터넷에서 열려 있어야 합니다(리버스 프록시 등). 토큰 없이 부르면 401, `GDW_WAKE_TOKEN`이 비어 있으면 404로 거절합니다. 토큰은 머리글로만 받습니다(2.90.3부터 주소의 `?token=`은 기록에 남을 수 있어 401).
 
 ## 드라이브 변경 감시 기능 (플러그인과 동일)
 

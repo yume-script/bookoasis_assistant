@@ -672,11 +672,11 @@ class Service:
             if n:
                 return True, f"메타데이터 파일 · 같은 폴더 도서 {n}권에 반영"
             return None, "메타데이터 파일이라 DB 확인 대상이 아님"
-        row = gateway.fetch_one(f"SELECT id, library_id, COALESCE(is_deleted, 0) AS gone FROM books WHERE file_path = %s LIMIT 1",
+        row = gateway.fetch_one("SELECT id, library_id, COALESCE(is_deleted, 0) AS gone FROM books WHERE file_path = %s LIMIT 1",
                                 (path,))
         if not row:  # 이미지 폴더형 도서(…/__folder__.imgdir 등)는 경로 아래로 등록된다
-            row = gateway.fetch_one(f"SELECT id, library_id, COALESCE(is_deleted, 0) AS gone FROM books "
-                                    f"WHERE file_path LIKE %s ESCAPE '!' ORDER BY id LIMIT 1", (self._like_prefix(path),))
+            row = gateway.fetch_one("SELECT id, library_id, COALESCE(is_deleted, 0) AS gone FROM books "
+                                    "WHERE file_path LIKE %s ESCAPE '!' ORDER BY id LIMIT 1", (self._like_prefix(path),))
         present = bool(row) and not int(row.get("gone") or 0)
         if deleting:
             return (True, "DB에서 정리됨" if not row else "휴지통으로 이동됨") if not present else (False, f"도서 #{row['id']}가 아직 남아 있음")

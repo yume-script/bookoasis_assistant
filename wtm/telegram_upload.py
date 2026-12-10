@@ -32,6 +32,7 @@ import threading
 import time
 
 from . import host
+from .redact import redact
 
 log = logging.getLogger("wtm.telegram")
 DB_PATH = os.path.join(host.DATA_DIR, "telegram_upload.db")
@@ -230,7 +231,7 @@ def _send(s, path):
                                          "disable_notification": "true"},
                               files={"document": (upload_name(path), f)}, timeout=(15, 600))
     except requests.RequestException as e:
-        return "retry", "연결 오류: %s" % e, None, 0
+        return "retry", "연결 오류: %s" % redact(e, s["token"]), None, 0
     try:
         body = r.json()
     except ValueError:
@@ -333,7 +334,7 @@ def test(cfg=None):
                                 "disable_notification": "true"}, timeout=15)
         body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
     except (requests.RequestException, ValueError) as e:
-        return False, str(e)
+        return False, redact(e, s["token"])
     if r.status_code == 200 and body.get("ok"):
         return True, "ok"
     return False, "HTTP %s %s" % (r.status_code, body.get("description") or r.text[:150])

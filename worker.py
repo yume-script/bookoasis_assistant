@@ -965,7 +965,7 @@ class Rclone:
             rule = VfsRule({"local": "/", "rc": rc, "user": source.get("user"), "pass": source.get("pass")})
             try:
                 fses = rule.call("vfs/list", {}, 15).get("vfses") or []
-            except Exception as error:
+            except Exception:  # noqa: BLE001
                 notes.append(f"{rc} 연결 실패")
                 continue
             if want not in fses:
@@ -1820,7 +1820,6 @@ class DrivePollWatcher(Watcher):
     # ── 한 번의 비교 ──
     def _sweep(self, token):
         store = Store(self.store.path)
-        started = time.monotonic()
         lock = SWEEP_LOCKS.setdefault(self.source_remote, threading.Lock())
         try:
             self.progress["queued"] = True
@@ -2149,7 +2148,6 @@ class Inotify:
             offset = 0
             while offset + 16 <= len(data):
                 wd, mask, _cookie, size = struct.unpack_from("iIII", data, offset)
-                name = data[offset + 16:offset + 16 + size].split(b"\0", 1)[0].decode("utf-8", "surrogateescape")
                 offset += 16 + size
                 if mask & self.IN_Q_OVERFLOW:
                     self.callback(None)
@@ -3741,7 +3739,6 @@ def acquire_lock(path):
 
 
 def main():
-    global STOP
     if len(sys.argv) < 2:
         print("usage: worker.py <DATA_DIR> [--daemon]")
         return 2
