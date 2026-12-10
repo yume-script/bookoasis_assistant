@@ -8,6 +8,7 @@ JSON 파일로 저장하고, 매 요청마다 파일을 열어 읽고 닫는다.
 """
 
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -81,12 +82,24 @@ def replace_file(src, dst, tries=40):
             time.sleep(0.05)
 
 
-def _atomic_write(path, text):
+_log = logging.getLogger("wtm.state")
+
+
+def _atomic_write(path, text, backup=False):
+    """임시 파일에 쓰고 fsync한 뒤 바꿔 끼운다 (전원이 나가도 반쯤 쓰인 파일이 남지 않게).
+    backup이면 바꿔 끼우기 전 지금 파일을 <이름>.bak으로 옮겨 둔다 - 본 파일이 깨졌을 때 read_json이 거기서 읽는다."""
     ensure_dirs()
     fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp_")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        if backup and os.path.exists(path):
+            try:
+                replace_file(path, path + ".bak")   # (복사가 아니라 이름 바꾸기 - 수 MB 파일도 바로)
+            except OSError as e:
+                _log.warning("%s 백업(.bak)을 남기지 못했습니다: %s", path, e)
         replace_file(tmp_path, path)
     finally:
         if os.path.exists(tmp_path):
@@ -97,14 +110,19 @@ def _atomic_write(path, text):
 
 
 def read_json(path, default):
+    """JSON 파일 읽기. 본 파일이 없거나(다른 프로세스가 바꿔 끼우는 순간 포함) 깨졌으면 write_json이 남긴 .bak에서."""
     with _lock:
-        if not os.path.exists(path):
-            return default
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except (json.JSONDecodeError, OSError):
-            return default
+        for p in (path, path + ".bak"):
+            if not os.path.exists(p):
+                continue
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                _log.warning("%s을(를) 읽지 못했습니다 (%s) - 백업에서 읽어 봅니다", p, e)
+            except OSError:
+                continue
+        return default
 
 
 # 작품 목록처럼 큰 파일은 들여쓰기 없이 저장한다. 카카오 작품이 수천 개라
@@ -118,7 +136,7 @@ def write_json(path, data):
             text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         else:
             text = json.dumps(data, ensure_ascii=False, indent=2)
-        _atomic_write(path, text)
+        _atomic_write(path, text, backup=True)
 
 
 def titles_rev():

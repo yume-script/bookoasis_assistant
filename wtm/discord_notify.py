@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 import requests
 
+from .redact import redact
+
 COLOR_INFO = 0x3498DB
 COLOR_WARN = 0xE67E22
 COLOR_DONE = 0x2ECC71
@@ -16,7 +18,7 @@ def _send_webhook(webhook_url, embed, timeout=10):
             return False, "웹훅 응답 코드 %s: %s" % (resp.status_code, resp.text[:200])
         return True, "ok"
     except requests.RequestException as e:
-        return False, str(e)
+        return False, redact(e)
 
 
 def _send_bot_message(bot_token, channel_id, content, embed=None, timeout=10):
@@ -33,7 +35,7 @@ def _send_bot_message(bot_token, channel_id, content, embed=None, timeout=10):
             return False, "봇 응답 코드 %s: %s" % (resp.status_code, resp.text[:200])
         return True, "ok"
     except requests.RequestException as e:
-        return False, str(e)
+        return False, redact(e)
 
 
 # ---------------------------------------------------------------------------
@@ -86,7 +88,7 @@ def _send_telegram(cfg, title, description, fields=None, url=None, thumbnail=Non
             else:
                 ok_any = True
         except requests.RequestException as e:
-            errs.append("%s: %s" % (chat, e))
+            errs.append("%s: %s" % (chat, redact(e, token)))
     return ok_any, ("; ".join(errs) if errs else "ok")
 
 
@@ -107,7 +109,7 @@ def _send_slack(cfg, title, description, fields=None, url=None, timeout=10):
             return False, "HTTP %s %s" % (r.status_code, r.text[:150])
         return True, "ok"
     except requests.RequestException as e:
-        return False, str(e)
+        return False, redact(e)
 
 
 def _send_ntfy(cfg, title, description, fields=None, url=None, thumbnail=None, timeout=10):
@@ -134,7 +136,7 @@ def _send_ntfy(cfg, title, description, fields=None, url=None, thumbnail=None, t
             return False, "HTTP %s %s" % (r.status_code, r.text[:150])
         return True, "ok"
     except requests.RequestException as e:
-        return False, str(e)
+        return False, redact(e)
 
 
 def configured_channels(cfg):

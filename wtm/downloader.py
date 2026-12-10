@@ -102,6 +102,8 @@ def fetch_cover_bytes(session, thumbnail_url, timeout=10, log=None):
 
 def safe_name(name):
     name = _SAFE_RE.sub("_", str(name)).strip()
+    if name and not name.strip("."):   # "."·".."은 저장 폴더 자신·바깥(위)을 가리킨다 (끝에 점이 붙은 보통 제목은 그대로 - 예전 폴더 이름 유지)
+        name = "_" * len(name)
     return name or "untitled"
 
 

@@ -49,7 +49,7 @@ def _unquote(value):
             return inner
         # 큰따옴표 값: \\ \" \n \r 이스케이프 (쿠키 JSON처럼 여러 줄 값도 한 줄로 저장)
         return re.sub(r"\\(.)", lambda m: _ESCAPES.get(m.group(1), "\\" + m.group(1)), inner)
-    return re.split(r"\s+#", value, 1)[0].strip()  # 따옴표 없는 값 뒤의 ' # 주석'
+    return re.split(r"\s+#", value, maxsplit=1)[0].strip()  # 따옴표 없는 값 뒤의 ' # 주석'
 
 
 def _quote(value):
