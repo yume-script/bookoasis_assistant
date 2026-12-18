@@ -517,6 +517,10 @@ def children_sql(db):
 
 
 TIMEOUT_KEEP_DAYS = 2   # 시간 초과(timeout) 기록을 남겨 둘 날 수
+OUTSIDE_KEEP_DAYS = 1   # '보관함 밖 경로'로 건너뛴 기록을 남겨 둘 날 수 (하루 1만 건 넘게 쌓임)
+ORPHAN_GRACE_DAYS = 7   # 설정에서 빠진 보관함의 DB 데이터를 지우기 전 기다리는 날 수
+# 보관함 이름(root)별로 데이터를 담는 표 — 설정에서 빠진 보관함을 정리할 때 함께 지운다
+ROOT_TABLES = ("item", "pollfolder", "outside", "receipt", "event", "cursor", "root_stat", "seedstate", "vfs_map")
 
 
 class Store:
@@ -729,9 +733,37 @@ class Store:
         with self.db:
             self.db.execute("DELETE FROM event WHERE status IN ('done','skipped') AND created<?", (cutoff,))
             self.db.execute("DELETE FROM event WHERE status='timeout' AND created<?", (t_cut,))
+            # '보관함 밖 경로' 건너뜀은 같은 내용이 계속 반복되어 OUTSIDE_KEEP_DAYS일만 남긴다
+            o_cut = (datetime.now() - timedelta(days=min(days, OUTSIDE_KEEP_DAYS))).isoformat(timespec="seconds")
+            self.db.execute("DELETE FROM event WHERE status='skipped' AND created<? AND message LIKE '보관함 밖 경로%'",
+                            (o_cut,))
             # 끝내 실패한 기록은 보관 기간의 두 배까지 남겨 두고 정리 (대기 중인 기록은 지우지 않음)
             old = (datetime.now() - timedelta(days=days * 2)).isoformat(timespec="seconds")
             self.db.execute("DELETE FROM event WHERE status='failed' AND created<?", (old,))
+
+    def purge_orphans(self, names, grace_days=ORPHAN_GRACE_DAYS):
+        """설정에 없는 보관함(과 그 바로가기 하위 감시 '상위 › 폴더')의 DB 데이터를 지운다.
+        잠깐 빠졌다 돌아오는 경우를 위해 grace_days일 넘게 갱신이 없던 것만 지운다. 반환: 지운 보관함 이름 목록."""
+        names = set(names)
+        if not names:
+            return []  # 설정을 못 읽은 경우 등: 모두 지워 버리지 않도록 아무것도 하지 않음
+
+        def live(root):
+            return root in names or any(root.startswith(f"{n} › ") for n in names)
+
+        cutoff = (datetime.now() - timedelta(days=grace_days)).isoformat(timespec="seconds")
+        stale = [r[0] for r in self.db.execute("SELECT root FROM cursor WHERE COALESCE(updated, '')<?", (cutoff,))
+                 if not live(r[0])]
+        parents = [r[0] for r in self.db.execute("SELECT DISTINCT parent FROM links UNION "
+                                                 "SELECT DISTINCT parent FROM link_checked") if r[0] not in names]
+        with self.db:
+            for root in stale:
+                for table in ROOT_TABLES:
+                    self.db.execute(f"DELETE FROM {table} WHERE root=?", (root,))
+            for parent in parents:
+                self.db.execute("DELETE FROM links WHERE parent=?", (parent,))
+                self.db.execute("DELETE FROM link_checked WHERE parent=?", (parent,))
+        return stale
 
 
 # ─────────────────────────── rclone / Drive 인증 ───────────────────────────
@@ -3671,6 +3703,12 @@ class Worker:
                 log.warning("알림 처리 오류: %s", error)
             if now >= next_cleanup:
                 self.store.cleanup(int(self.cfg.get("keep_days", 30)))
+                try:
+                    names = [r.get("name") for r in self.cfg.get("roots") or [] if r.get("name")]
+                    for root in self.store.purge_orphans(names):
+                        log.info("[%s] 설정에 없는 보관함이라 DB 데이터를 정리했습니다", root)
+                except Exception as error:
+                    log.warning("설정에 없는 보관함 정리 실패: %s", error)
                 try:
                     apply_log_retention(self.data_dir, self.cfg.get("log_keep_days", 3))
                 except Exception:
