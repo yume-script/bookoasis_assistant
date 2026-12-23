@@ -198,7 +198,7 @@
             const seq = ++searchSeq;
             clearTimeout(searchTimer);
             if (!q) { searchNote.hidden = true; chips.hidden = false; sortSel.hidden = false; paintChips(); load(false); return; }
-            chips.hidden = true; sortSel.hidden = true; bulkBtn.hidden = true; moreBtn.style.display = 'none';   // (.btn의 display가 hidden보다 우선이라)
+            chips.hidden = true; sortSel.hidden = true; bulkBtn.hidden = true; moreBtn.hidden = true;
             if (!grid.querySelector('.br-card')) clear(grid).appendChild(loading());
             try {
                 const data = await api(`api/brunch/search?${new URLSearchParams({ q })}`);
@@ -220,7 +220,7 @@
         searchBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(typing); runSearch(); } });
         const load = async (more) => {
             if (!more) { clear(grid).appendChild(loading()); next = ''; }
-            moreBtn.style.display = 'none';   // (.btn의 display가 hidden보다 우선이라)
+            moreBtn.hidden = true;
             const q = new URLSearchParams({ day: browse.day, sort: browse.sort });
             if (more && next) q.set('next', next);
             try {
