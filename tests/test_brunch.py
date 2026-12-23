@@ -305,8 +305,8 @@ class BulkDayTest(unittest.TestCase):
             s.set_auto_day("WEDNESDAY", False)
 
     def test_auto_day_picks_up_new_books(self):
-        """요일 연재 자동 받기: 켠 요일의 오늘 목록에서 아직 받지 않은 책(새로 시작한 연재)을 대기열에.
-        받아 둔 책의 새 회차(old)는 새 글 확인이 맡으니 건너뛴다. 어제 요일은 자정이 지난 뒤 한 번만"""
+        """요일 연재 자동 받기: 켠 요일의 오늘 목록에서 아직 받지 않은 책(새로 시작한 연재)과 받은 책의 새 회차(old)를 대기열에.
+        같은 글은 몇 시간 안에 또 넣지 않는다. 어제 요일은 자정이 지난 뒤 한 번만"""
         from brunch import service as s
         from datetime import datetime as real_dt
 
@@ -318,7 +318,8 @@ class BulkDayTest(unittest.TestCase):
         class FakeClient:
             def list(self, day, sort="", next_url=None):
                 asked.append(day)
-                return {"items": [it("새 연재", 1), it("받은 책", 2), it("받는 중", 3)], "more": False, "next_url": ""}
+                k = 10 * len(day)   # 요일마다 다른 글
+                return {"items": [it("새 연재", k + 1), it("받은 책", k + 2), it("받는 중", k + 3)], "more": False, "next_url": ""}
 
         class FakeDT(real_dt):   # 2026-12-03 목요일 오후
             @classmethod
@@ -330,18 +331,23 @@ class BulkDayTest(unittest.TestCase):
         s.epub_state = lambda items: [dict(x, epub=state[x["book_title"]]) for x in items]
         s.datetime = FakeDT
         saved = s._read_json(s._settings_path(), {})
+        s._AUTO_SEEN.clear()
         try:
             self.assertEqual(s._check_days(FakeClient()), (0, {}))      # 켠 요일이 없으면 아무것도
             s._write_json(s._settings_path(), dict(saved, auto_days=["THURSDAY", "WEDNESDAY", "MONDAY"]))
             n, days = s._check_days(FakeClient())
             self.assertEqual(asked, ["THURSDAY", "WEDNESDAY"])          # 오늘 + 자정 뒤 어제 한 번 (월요일은 아님)
-            self.assertEqual(n, 2)
-            self.assertEqual(queued[0], ("bookof", ("a", 1), "새 연재", True))
+            self.assertEqual(n, 4)
+            self.assertEqual(queued[:2], [("bookof", ("a", 81), "새 연재", True), ("bookof", ("a", 82), "받은 책", True)])
             s._write_json(s._check_path(), {"days": days})
             del asked[:]
             s._check_days(FakeClient())
             self.assertEqual(asked, ["THURSDAY"])                       # 어제는 이미 훑음
+            self.assertEqual(len(queued), 4)                            # 방금 넣은 글은 또 넣지 않음
+            s._AUTO_SEEN.update({k: 0 for k in s._AUTO_SEEN})           # 몇 시간이 지나면 다시
+            self.assertEqual(s._check_days(FakeClient())[0], 2)
         finally:
+            s._AUTO_SEEN.clear()
             s.enqueue, s.epub_state, s.datetime = orig
             s._write_json(s._settings_path(), saved)
             s._write_json(s._check_path(), {})
@@ -503,6 +509,160 @@ class AutoCheckTest(unittest.TestCase):
         self.assertFalse(s.watched(s.load_history()[0]))
         with self.assertRaises(s.ApiError):
             s.api_post("/api/brunch/auto", {"id": "nope", "auto": True})
+
+    def _entry(self, key, **kw):
+        return dict({"id": key, "key": "book:" + key, "kind": "book", "title": key, "author": "갑", "chapters": 2, "skipped": [],
+                     "status": "ONGOING", "file": "/none/%s/%s.epub" % (key, key), "layout": self.s.LAYOUT, "auto": True,
+                     "episode_ids": [10, 12]}, **kw)
+
+    def _client_spy(self, book=None):
+        """요일 목록은 비어 있고, 책을 연 순서를 기억하는 가짜 브런치"""
+        f, test, opened = self.f, self, []
+
+        class C:
+            def list(self, day, sort="", next_url=None):
+                opened.append("목록")
+                return {"items": [], "more": False, "next_url": ""}
+
+            def book(self, address):
+                opened.append(address)
+                if book:
+                    book(address)
+                return f.parse_book(test.page, address)
+
+            def article(self, uid, no):
+                return f.parse_article(ARTICLE_PAGE % "false", f.article_url(uid, no))
+        self.s._STATE["client"] = C()
+        return opened
+
+    def test_check_order_and_limit(self):
+        """요일 목록을 먼저, 책은 오래 안 본 것부터 정한 권수만. 책 하나가 잘못돼도 나머지는 확인한다"""
+        s = self.s
+        s._write_json(s._settings_path(), {"auto_days": list(s.DAY_CODES), "check_minutes": 10})
+        s._write_json(s._check_path(), {"days": {d: time.time() for d in s.DAY_CODES}})
+        s._write_json(s._history_path(), [self._entry("new", checked_at="2026-12-23 10:00"), self._entry("bad", checked_at="2026-12-20 10:00"),
+                                          self._entry("mid", checked_at="2026-12-21 10:00"), self._entry("never")])
+
+        def book(address):
+            if address == "bad":
+                raise ValueError("잘못된 주소")
+        opened = self._client_spy(book)
+        self.assertEqual(s.check_now(limit=3), 0)
+        self.assertEqual(opened, ["목록", "never", "bad", "mid"])
+        got = {h["id"]: h for h in s.load_history()}
+        self.assertEqual(got["bad"]["check_error"], "잘못된 주소")
+        self.assertEqual(got["new"]["checked_at"], "2026-12-23 10:00")
+        self.assertGreater(got["mid"]["checked_at"], "2026-12-21 10:00")
+        # 하루에 모든 책을 한 번 이상
+        self.assertEqual(s._sweep_limit(), s.SWEEP_MIN)
+        s._write_json(s._history_path(), [self._entry("b%d" % i) for i in range(1000)])
+        s._write_json(s._settings_path(), {"check_minutes": 720})
+        self.assertEqual(s._sweep_limit(), 500)
+        s._write_json(s._check_path(), {})
+
+    def test_check_stops_when_brunch_is_down(self):
+        s, f = self.s, self.f
+        s._write_json(s._history_path(), [self._entry("b%d" % i) for i in range(20)])
+
+        def book(address):
+            raise f.BrunchError("HTTP 503", transient=True)
+        opened = self._client_spy(book)
+        s.check_now()
+        self.assertEqual(len(opened), s.SWEEP_MAX_FAILS)
+        self.assertFalse(s._STATE["checking"])
+
+    def test_check_runs_before_waiting_jobs(self):
+        """받을 책이 밀려 있어도 확인할 때가 되면 확인을 먼저 한다 (예전에는 대기열이 빌 때까지 미뤘다)"""
+        s = self.s
+        stop, did = threading.Event(), []
+        orig = (s.check_now, s._run, s._check_due, s.recover_dropped)
+        s.check_now = lambda **kw: did.append("확인")
+        s._check_due = lambda started: "확인" not in did
+        s._run = lambda job: (did.append("받기"), stop.set())
+        s.recover_dropped = lambda ev=None: 0
+        try:
+            s.enqueue("book", "example1", "책")
+            s._loop(stop)
+        finally:
+            s.check_now, s._run, s._check_due, s.recover_dropped = orig
+        self.assertEqual(did, ["확인", "받기"])
+
+    def test_auto_bookof_skips_when_nothing_new(self):
+        """요일 목록에서 넣은 책이 이미 최신이거나 [자동 받기]를 끈 책이면 다시 만들지 않는다"""
+        s = self.s
+        h = self._download()
+
+        def job(auto=True):
+            return {"id": "z", "key": "bookof:abc/10", "kind": "bookof", "target": ("abc", 10), "title": "", "state": "running",
+                    "done": 0, "total": 0, "error": "", "note": "", "auto": auto}
+        j = job()
+        s._run(j)
+        self.assertIn("새 회차가 없어", j["note"])
+        self.assertEqual(s.load_history()[0]["id"], h["id"])
+        s._update_entry(h["id"], auto=False)
+        self.page = BOOK_PAGE.replace('href="/@@abc/0" aria-disabled="true"', 'href="/@@abc/15" aria-disabled="false"')
+        j = job()
+        s._run(j)
+        self.assertIn("꺼져", j["note"])
+        s._update_entry(h["id"], auto=True)
+        s._run(job())
+        self.assertEqual(s.load_history()[0]["episode_ids"], [10, 12, 15])
+
+    def test_history_has_no_cap(self):
+        s = self.s
+        s._write_json(s._history_path(), [self._entry("b%d" % i) for i in range(s.OLD_MAX_HISTORY)])
+        self._download()
+        self.assertEqual(len(s.load_history()), s.OLD_MAX_HISTORY + 1)
+
+    def test_same_title_books_do_not_overwrite(self):
+        """제목이 같은 다른 책이 이미 그 파일을 쓰면 작가를 붙인 폴더에 받는다"""
+        s = self.s
+        s._write_json(s._settings_path(), {"save_dir": os.path.join(TMP, "books3"), "by_author": False})
+        first = self._download()["file"]
+        s._update_entry(s.load_history()[0]["id"], key="book:other")
+        second = self._download()["file"]
+        self.assertNotEqual(first, second)
+        self.assertIn("(예시 작가)", second)
+        self.assertTrue(os.path.isfile(first) and os.path.isfile(second))
+
+    def test_recover_dropped(self):
+        """예전 상한에 밀려 빠진 책을 EPUB에서 되살리고, 새 글 확인이 회차 번호를 채운다"""
+        s = self.s
+        for by_author in (True, False):
+            s._write_json(s._settings_path(), {"save_dir": os.path.join(TMP, "rec%d" % by_author), "by_author": by_author})
+            s._write_json(s._history_path(), [])
+            old = self._download()
+            broken = os.path.join(os.path.dirname(os.path.dirname(old["file"])), "깨진 책")
+            os.makedirs(broken)
+            with open(os.path.join(broken, "깨진 책.epub"), "w") as fp:
+                fp.write("x")
+            many = [self._entry("b%d" % i, status="COMPLETE") for i in range(s.OLD_MAX_HISTORY)]
+            s._write_json(s._history_path(), many)
+            s._rm_quiet(s._recovered_path())
+            stop = threading.Event()
+            stop.set()
+            self.assertEqual(s.recover_dropped(stop), 0)            # 꺼지는 중이면 다음에
+            self.assertEqual(s.recover_dropped(), 1)
+            self.assertFalse(os.path.exists(s._recovered_path()))   # 읽지 못한 책이 있으면 다음에 다시
+            shutil.rmtree(broken)
+            self.assertEqual(s.recover_dropped(), 0)
+            self.assertTrue(os.path.exists(s._recovered_path()))
+            h = s.load_history()[-1]
+            for k in ("key", "kind", "title", "author", "url", "chapters", "images", "file", "size", "yaml", "auto", "layout"):
+                self.assertEqual(h[k], old[k], k)
+            self.assertEqual(set(old) - set(h), set())
+            self.assertTrue(s.watched(h))
+            self.assertEqual(s.check_now(), 0)
+            h = s.load_history()[-1]
+            self.assertEqual((h["episode_ids"], h["episode_keys"]), ([10, 12], ["abc/10", "abc/12"]))
+            self.assertEqual(s.epub_state([{"book_title": h["title"], "user_id": "abc", "article_no": 12}])[0]["epub"], "done")
+        s._rm_quiet(s._recovered_path())
+
+    def test_state_without_history(self):
+        s = self.s
+        self._download()
+        self.assertEqual(s.api_get("/api/brunch", {"history": "0"})["history"], [])
+        self.assertEqual(len(s.api_get("/api/brunch", {})["history"]), 1)
 
     def test_old_history_without_ids(self):
         """예전 기록(회차 번호 없음)은 회차 수로 비교"""
