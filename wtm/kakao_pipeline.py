@@ -995,7 +995,7 @@ def run_waitfree_tick(cfg, log=print, show_status=True):
         return tls.accounts[n]
 
     def _cancelled():
-        return bool(ss.load_job_state().get("cancel_requested"))
+        return bool(res.get("encrypted")) or bool(ss.load_job_state().get("cancel_requested"))
 
     nums = [n for n, _c in accounts(cfg)] or [1]
 
@@ -1012,6 +1012,8 @@ def run_waitfree_tick(cfg, log=print, show_status=True):
         with lock:
             res["downloaded"] += r.get("downloaded", 0)
             res["waitfree_used"] += r.get("waitfree_used", 0)
+            if r.get("encrypted"):   # 나머지 작품도 받을 수 없다 - 대여권을 쓰지 않고 멈춘다
+                res["encrypted"], res["backlog"] = True, False
         if not (r.get("cancelled") or r.get("busy") or r.get("auth_expired")):
             _rotate_unused(sid, t, before, log)
 
@@ -1539,18 +1541,23 @@ def download_series(cfg, session, sid, log=print, full=False, cancel_check=None,
         def _try_download():
             if is_novel:
                 return _download_novel_episode(cfg, session, root, title, sid, ep, t, force=force, log=log)
+            # 다시 받기(force)는 기존 파일을 먼저 지우므로, 받을 수 있는 회차인지 지우기 전에 확인한다
+            urls = _images() if force else None
             return downloader.download_episode(
                 session, root, temp_root, title, sid, no,
                 image_zero_fill=_num(cfg, "IMAGE_ZERO_FILL", 4), folder_zero_fill=fz,
                 max_concurrent=_num(cfg, "MAX_CONCURRENT_DOWNLOADS", 5),
                 delay_seconds=_num(cfg, "DELAY_SECONDS", 1.0),
                 timeout=_num(cfg, "REQUEST_TIMEOUT_SECONDS", 15), log=log,
-                image_list_func=_images, referer=kakao_api.BASE + "/", force=force)
+                image_list_func=(lambda: urls) if urls else _images, referer=kakao_api.BASE + "/", force=force)
 
         try:
             try:
                 ok, skipped, cnt, err = _try_download()
             except kakao_api.KakaoNotPurchased:
+                if ((ep is wait_ep and ticket_available) or (ep.get("use_owned") and any(v > 0 for v in owned.values()))) \
+                        and kakao_api.encrypted_recently():
+                    raise kakao_api.KakaoEncrypted(kakao_api.ENCRYPTED_MSG + " - 대여권을 쓰지 않음")
                 if ep is wait_ep and ticket_available:
                     log("%s %d화: 기다무 대여권 사용 시도" % (title, no))
                     if not kakao_api.use_waitfree_ticket(session, pid):
@@ -1602,6 +1609,12 @@ def download_series(cfg, session, sid, log=print, full=False, cancel_check=None,
             ss.upsert_kakao_title({sid: {"adult_block_hashes": sorted(hashes)}})
             res["adult_blocked"] = True
             res["adult_reason"] = reason
+            break
+        except kakao_api.KakaoEncrypted as e:
+            # 다른 회차·작품도 마찬가지이므로 여기서 멈춘다 (받은 회차로 기록하지 않아 풀리면 다시 받는다)
+            log("%s %d화: %s - 받기를 멈춤" % (title, no, e))
+            res["failures"].append({"title": title, "title_id": sid, "episode_no": no, "error": str(e), "encrypted": True})
+            res["encrypted"] = True
             break
         except kakao_api.KakaoSkip as e:
             # 받을 그림·글이 없는 회차(동영상만 있음, 서버가 '볼 수 없음' 코드로 답하는 트레일러 등):
@@ -1694,6 +1707,8 @@ def download_series(cfg, session, sid, log=print, full=False, cancel_check=None,
         summary += " / 실패 %d" % len(res["failures"])
     if res["auth_expired"]:
         summary += " / 쿠키 만료"
+    if res.get("encrypted"):
+        summary += " / " + kakao_api.ENCRYPTED_MSG
     cur = ss.get_kakao_title(sid) or {}
     if extra:
         summary = "%s / 계정%d: %s" % (cur.get("last_result") or "", account, summary)
@@ -1701,7 +1716,8 @@ def download_series(cfg, session, sid, log=print, full=False, cancel_check=None,
             last_ok = cur["last_downloaded_no"]
         max_checked = max(max_checked, int(cur.get("checked_no") or 0))
     done_patch = {"last_downloaded_no": last_ok, "last_result": summary, "last_result_at": time.time()}
-    done_patch.update(_locked_patch(t, [None] * max(0, res["locked"]), only, incremental))
+    if not res.get("encrypted"):   # 도중에 멈췄으면 잠긴 회차가 남았는지 모른다
+        done_patch.update(_locked_patch(t, [None] * max(0, res["locked"]), only, incremental))
     if only is None:
         done_patch["checked_no"] = max_checked
     if res["downloaded"]:
@@ -1715,7 +1731,8 @@ def download_series(cfg, session, sid, log=print, full=False, cancel_check=None,
     elif res.get("waitfree_none"):
         # 대여권으로 열 회차가 없음(최신 10화뿐 등) - 하루 뒤에 다시 본다 (기록하지 않으면 주기마다 다시 붙잡는다)
         done_patch.update(idle_patch)
-    if only is None and not res.get("capped") and not res["cancelled"] and not res["auth_expired"]:
+    if only is None and not res.get("capped") and not res["cancelled"] and not res["auth_expired"] \
+            and not res.get("encrypted"):
         # 이번에 끝까지 확인했으니, 새 회차가 올라오기 전까지는 다시 안 봐도 됨
         done_patch["checked_slide_dt"] = t.get("last_slide_added_dt") or ""
     ss.upsert_kakao_title({sid: done_patch})
@@ -1766,10 +1783,36 @@ def download_series_all(cfg, session, sid, log=print, session_for=None, dead=Non
                     "cancelled": False, "auth_expired": False, "busy": True}
         _busy.add(sid)
     try:
-        return _download_series_all(cfg, session, sid, log=log, session_for=session_for, dead=dead, **kw)
+        res = _download_series_all(cfg, session, sid, log=log, session_for=session_for, dead=dead, **kw)
+        _notify_encrypted(cfg, res, log=log)
+        return res
     finally:
         with _busy_lock:
             _busy.discard(sid)
+
+
+_encrypted_lock = threading.Lock()
+
+
+def _notify_encrypted(cfg, res, log=print):
+    """암호화로 받을 수 없음 알림: 처음 보였을 때 1번만. 다시 받아지면 표시를 지워 다음에 또 알린다."""
+    encrypted = bool(res.get("encrypted"))
+    if not encrypted and not res.get("downloaded"):
+        return
+    with _encrypted_lock:
+        if bool(ss.load_job_state().get("kakao_encrypted_notified")) == encrypted:
+            return
+        ss.save_job_state({"kakao_encrypted_notified": encrypted})
+    if not encrypted:
+        return
+    try:
+        discord_notify.notify(cfg, "🔒 카카오페이지 받기 중단",
+                              "카카오가 회차 본문을 암호화해 보내 웹툰·웹소설을 받을 수 없습니다. "
+                              "깨진 파일이 되지 않게 저장하지 않고, 대여권도 쓰지 않습니다. "
+                              "[설정] > [카카오페이지]에서 자동 실행과 기다무 대여권 자동 사용을 꺼 두세요.",
+                              color=discord_notify.COLOR_ERROR)
+    except Exception as e:  # noqa: BLE001
+        log("카카오 암호화 알림 실패(무시): %s" % e)
 
 
 def _download_series_all(cfg, session, sid, log=print, session_for=None, dead=None, **kw):
@@ -1792,7 +1835,7 @@ def _download_series_all(cfg, session, sid, log=print, session_for=None, dead=No
     kw = dict(kw, force=False)
     cancel_check = kw.get("cancel_check")
     for n, cookie in extras:
-        if res.get("cancelled") or (cancel_check and cancel_check()):
+        if res.get("cancelled") or res.get("encrypted") or (cancel_check and cancel_check()):
             break
         if not (res.get("locked") or res.get("adult_blocked")):
             break  # 더 열 회차가 없음
@@ -1820,6 +1863,8 @@ def _download_series_all(cfg, session, sid, log=print, session_for=None, dead=No
         res["adult_blocked"] = bool(r.get("adult_blocked"))
         if r.get("cancelled"):
             res["cancelled"] = True
+        if r.get("encrypted"):
+            res["encrypted"] = True
         if r.get("auth_expired"):
             log("[카카오:계정%d] 쿠키 만료 - 이번 실행에서는 이 계정을 건너뜀" % n)
             if dead is not None:
@@ -1860,7 +1905,7 @@ def _notify_expired_accounts(cfg, expired, log=print):
 def run_kakao_cycle(cfg, log=print, manage_job=False):
     """구독 중인 카카오페이지 작품 전체를 확인한다(자동 사이클/'카카오 전체 실행')."""
     total = {"downloaded": 0, "locked": 0, "failures": [], "waitfree_used": 0,
-             "auth_expired": False, "cancelled": False}
+             "auth_expired": False, "cancelled": False, "encrypted": False}
     try:
         downloader.flush_outbox(kakao_temp_root(cfg), log=log)
         for old_root in ss.temp_roots_old(cfg):   # 임시 경로를 바꾸기 전에 남은 것도
@@ -1910,7 +1955,7 @@ def run_kakao_cycle(cfg, log=print, manage_job=False):
     done = {"n": 0}
 
     def _stop():
-        return bool(ss.load_job_state().get("cancel_requested")) or total["auth_expired"]
+        return bool(ss.load_job_state().get("cancel_requested")) or total["auth_expired"] or total["encrypted"]
 
     def _one(sid, t):
         if _stop():
@@ -1945,7 +1990,9 @@ def run_kakao_cycle(cfg, log=print, manage_job=False):
             for k in ("downloaded", "locked", "waitfree_used"):
                 total[k] += r[k]
             total["failures"].extend(r["failures"])
-            if r["cancelled"]:
+            if r.get("encrypted"):
+                total["encrypted"] = True
+            elif r["cancelled"] and not total["encrypted"]:
                 total["cancelled"] = True
             if r["auth_expired"]:
                 total["auth_expired"] = True
@@ -1955,7 +2002,7 @@ def run_kakao_cycle(cfg, log=print, manage_job=False):
         if workers == 1:
             for sid, t in items:
                 _one(sid, t)
-                if total["cancelled"] or total["auth_expired"]:
+                if total["cancelled"] or total["auth_expired"] or total["encrypted"]:
                     break
         else:
             log("카카오페이지: 작품 %d개를 동시에 처리합니다" % workers)
@@ -1984,12 +2031,14 @@ def run_kakao_cycle(cfg, log=print, manage_job=False):
                               "카카오페이지 로그인 쿠키가 만료된 것으로 보입니다. "
                               "플러그인 설정에서 쿠키를 새로 넣어주세요.",
                               color=discord_notify.COLOR_WARN)
-    if total["failures"]:
-        discord_notify.notify_failures(cfg, total["failures"])
+    failures = [f for f in total["failures"] if not f.get("encrypted")]   # 암호화는 _notify_encrypted가 한 번만 알림
+    if failures:
+        discord_notify.notify_failures(cfg, failures)
 
     msg = "카카오페이지 완료: 신규 %d화 / 기다무 %d장 사용 / 실패 %d건%s%s" % (
         total["downloaded"], total["waitfree_used"], len(total["failures"]),
-        " / 쿠키 만료" if total["auth_expired"] else "",
+        (" / 쿠키 만료" if total["auth_expired"] else "")
+        + (" / 암호화로 받을 수 없어 중단" if total["encrypted"] else ""),
         " (도중 취소됨)" if total["cancelled"] else "")
     log(msg)
     if manage_job:
@@ -2083,6 +2132,9 @@ def sync_purchased(cfg, log=print, manage_job=False):
         res["downloaded"] += r.get("downloaded", 0)
         if r.get("auth_expired"):
             res["auth_expired"] = True
+            break
+        if r.get("encrypted"):
+            log("카카오 구매 작품: %s - 중단" % kakao_api.ENCRYPTED_MSG)
             break
     kakao_api.save_session_cookies(session)
     ss.save_job_state({"last_kakao_purchase_sync_at": time.time()})

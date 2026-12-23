@@ -81,6 +81,44 @@ class KakaoNoBody(KakaoNotPurchased):
     호출 측이 받은 것으로 보고 넘어간다 (예전엔 '볼 수 없는 회차'로 남아 매번 다시 시도했다)"""
 
 
+class KakaoEncrypted(Exception):
+    """카카오가 본문(그림·글)을 암호화해 보낸 회차. 그대로 저장하면 열리지 않는 파일이 되므로 저장하지 않는다.
+    (보호 조치라 풀어서 받지 않는다) 호출 측은 받기를 멈추고 알린다."""
+
+
+ENCRYPTED_MSG = "카카오가 본문을 암호화해 보내 받을 수 없음 (저장하지 않음)"
+ENCRYPTED_PATH = os.path.join(ss.DATA_DIR, "kakao_encrypted.json")
+ENCRYPTED_HOLD = 24 * 3600   # 암호화된 회차를 본 뒤 이 시간 동안은 대여권을 쓰지 않는다 (열어도 받을 수 없으므로)
+
+
+def _truthy(v):
+    return v is True or v == 1 or str(v).strip().lower() in ("true", "1", "y", "yes")
+
+
+def is_encrypted(vd):
+    """뷰어 데이터가 암호화 표시를 달고 왔는지 (글 회차: encrypted, 그림 회차: imageDownloadData.isEncrypted)"""
+    if not isinstance(vd, dict):
+        return False
+    idd = vd.get("imageDownloadData") or vd.get("image_download_data") or {}
+    boxes = [vd] + ([idd] if isinstance(idd, dict) else [])
+    return any(_truthy(b.get(k)) for b in boxes for k in ("encrypted", "isEncrypted", "is_encrypted"))
+
+
+def _reject_encrypted(vd):
+    if is_encrypted(vd):
+        ss.write_json(ENCRYPTED_PATH, {"at": time.time()})
+        raise KakaoEncrypted(ENCRYPTED_MSG)
+
+
+def encrypted_recently(now=None):
+    """최근(24시간) 암호화된 회차를 봤는지 - 그동안은 대여권을 쓰지 않는다. 지나면 다시 시도해 본다."""
+    try:
+        at = float((ss.read_json(ENCRYPTED_PATH, {}) or {}).get("at") or 0)
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return 0 <= (now or time.time()) - at < ENCRYPTED_HOLD
+
+
 class KakaoVideoOnly(KakaoSkip):
     """동영상만 있는 회차(영상 트레일러·영상툰 등) - 받을 그림·글이 없어 받은 것으로 보고 건너뛴다"""
 
@@ -231,6 +269,9 @@ def verify_cookie(session, adult_series_ids=None):
             if not free:
                 continue
             fetch_episode_images(session, sid, free["product_id"])
+            out["adult"] = True
+            break
+        except KakaoEncrypted:   # 회차는 열렸다 = 성인 인증은 됨
             out["adult"] = True
             break
         except KakaoAdultRequired as e:
@@ -603,6 +644,7 @@ def fetch_episode_images(session, series_id, product_id):
     vd = _fetch_viewer(session, series_id, product_id)
     if video_only(vd):
         raise KakaoVideoOnly("동영상만 있는 회차")
+    _reject_encrypted(vd)
     if vd.get("contents_list") or str(vd.get("type") or "").lower().startswith("text"):
         raise KakaoUnsupported("웹소설(텍스트) 회차라 이미지로 받을 수 없음")
     urls = _image_files(vd)
@@ -687,6 +729,7 @@ def fetch_novel_episode(session, series_id, product_id, log=None):
      "words": 단어 수}
     볼 수 없는 회차면 KakaoNotPurchased 등(웹툰과 동일)."""
     vd = _fetch_viewer(session, series_id, product_id)
+    _reject_encrypted(vd)
     contents = vd.get("contents_list") or []
     base = vd.get("ats_server_url") or "https://dn-img-page.kakao.com/sdownload/resource?kid="
     if not contents:
