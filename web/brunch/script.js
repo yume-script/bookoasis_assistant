@@ -198,7 +198,7 @@
             const seq = ++searchSeq;
             clearTimeout(searchTimer);
             if (!q) { searchNote.hidden = true; chips.hidden = false; sortSel.hidden = false; paintChips(); load(false); return; }
-            chips.hidden = true; sortSel.hidden = true; bulkBtn.hidden = true; moreBtn.hidden = true;
+            chips.hidden = true; sortSel.hidden = true; bulkBtn.hidden = true; moreBtn.style.display = 'none';   // (.btn의 display가 hidden보다 우선이라)
             if (!grid.querySelector('.br-card')) clear(grid).appendChild(loading());
             try {
                 const data = await api(`api/brunch/search?${new URLSearchParams({ q })}`);
@@ -220,7 +220,7 @@
         searchBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(typing); runSearch(); } });
         const load = async (more) => {
             if (!more) { clear(grid).appendChild(loading()); next = ''; }
-            moreBtn.hidden = true;
+            moreBtn.style.display = 'none';   // (.btn의 display가 hidden보다 우선이라)
             const q = new URLSearchParams({ day: browse.day, sort: browse.sort });
             if (more && next) q.set('next', next);
             try {
@@ -387,10 +387,10 @@
             renderedCount += chunk.length;
             const remain = filtered.length - renderedCount;
             if (remain > 0) {
-                moreBtn.hidden = false;
+                moreBtn.style.display = '';
                 clear(moreBtn).append(icon('chevron-down'), ` 더 보기 (${remain}권 남음)`);
             } else {
-                moreBtn.hidden = true;
+                moreBtn.style.display = 'none';   // (.btn의 display가 hidden보다 우선이라)
             }
         }
 
