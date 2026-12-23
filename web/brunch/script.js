@@ -73,7 +73,7 @@
     const seen = {};   // 작업 id -> 마지막으로 본 상태 (끝났을 때 한 번만 알리려고)
     const STATE_TEXT = { queued: '대기', running: '받는 중', done: '끝', error: '실패' };
     async function refresh() {
-        try { state = await api('api/brunch'); } catch (e) { return; }
+        try { state = await api('api/brunch?history=0'); } catch (e) { return; }
         paintJobs();
         const active = state.jobs.some((j) => j.state === 'queued' || j.state === 'running') || !!(state.bulk && state.bulk.running);
         clearTimeout(pollTimer);
@@ -100,7 +100,7 @@
             made.forEach((j) => toast(`EPUB을 만들었습니다: ${j.title} (${j.note})`, 'success', 6000));
             failed.forEach((j) => toast(`받지 못했습니다: ${j.title || ''} - ${j.error}`, 'error', 8000));
         }
-        if (finishedNow && current === 'history') renderHistory(panes.history);
+        if (finishedNow && current === 'history' && !histFilter) renderHistory(panes.history);   // (거르는 중에는 그대로 둔다)
         clear(jobsBox);
         jobsBox.hidden = !jobs.length;
         if (!jobs.length && !((state && state.bulk) || {}).running) return;
@@ -306,6 +306,7 @@
     }
 
     // ── 받은 목록 ──
+    let histFilter = '';
     async function renderHistory(pane) {
         clear(pane).appendChild(loading());
         try { state = await api('api/brunch'); } catch (e) { clear(pane).appendChild(h('p', { class: 'error-text', text: e.message })); return; }
@@ -314,8 +315,8 @@
         const hist = state.history || [];
         if (!hist.length) { pane.appendChild(h('p', { class: 'muted', text: '아직 받은 책이 없습니다. [연재 목록]이나 [주소로 받기]에서 받으세요.' })); return; }
         pane.appendChild(checkBar(() => renderHistory(pane)));
-        const list = h('div', { class: 'br-list' });
-        hist.forEach((x) => {
+
+        function row(x) {
             // 새 글 자동 받기 (브런치북만, 완결된 책은 확인하지 않음)
             let autoBox = null;
             if (x.kind === 'book') {
@@ -354,7 +355,7 @@
                 missing: ['br-epub old', 'file-circle-xmark', 'EPUB 파일 없음 (옮겼거나 지움) - [다시 받기]로 다시 만들기'],
             }[x.epub_state];
             const stBadge = ST ? h('span', { class: ST[0], title: x.checked_at ? `마지막 새 글 확인: ${x.checked_at}` : '' }, icon(ST[1]), ` ${ST[2]}`) : null;
-            list.appendChild(h('div', { class: 'br-row' },
+            return h('div', { class: 'br-row' },
                 h('div', { class: 'br-row-main' },
                     h('span', { class: 'br-row-title', text: x.title }),
                     stBadge,
@@ -365,9 +366,46 @@
                 h('div', { class: 'toolbar' }, autoBox,
                     x.exists ? h('a', { class: 'btn btn-sm btn-accent', href: `api/brunch/file?id=${encodeURIComponent(x.id)}` }, icon('download'), ' 내려받기') : null,
                     again, x.url ? h('a', { class: 'btn btn-sm', href: x.url, target: '_blank', rel: 'noopener noreferrer', title: '브런치에서 보기' }, icon('arrow-up-right-from-square')) : null,
-                    forget)));
-        });
+                    forget));
+        }
+
+        const PAGE_SIZE = 200;
+        let renderedCount = 0;
+        let filtered = hist;
+
+        const filterBox = h('input', { class: 'input', type: 'search', placeholder: '제목·작가로 거르기', value: histFilter, style: 'max-width:300px' });
+        const list = h('div', { class: 'br-list' });
+        const moreBtn = h('button', { class: 'btn', type: 'button' });
+
+        function updateList(reset) {
+            if (reset) {
+                clear(list);
+                renderedCount = 0;
+            }
+            const chunk = filtered.slice(renderedCount, renderedCount + PAGE_SIZE);
+            chunk.forEach((item) => list.appendChild(row(item)));
+            renderedCount += chunk.length;
+            const remain = filtered.length - renderedCount;
+            if (remain > 0) {
+                moreBtn.hidden = false;
+                clear(moreBtn).append(icon('chevron-down'), ` 더 보기 (${remain}권 남음)`);
+            } else {
+                moreBtn.hidden = true;
+            }
+        }
+
+        function applyFilter() {
+            histFilter = filterBox.value.trim().toLowerCase();
+            filtered = histFilter ? hist.filter((x) => `${x.title || ''}\n${x.author || ''}`.toLowerCase().includes(histFilter)) : hist;
+            updateList(true);
+        }
+        filterBox.addEventListener('input', applyFilter);
+        moreBtn.addEventListener('click', () => updateList(false));
+
+        pane.appendChild(h('div', { class: 'toolbar', style: 'margin-bottom:0.75rem' }, filterBox));
         pane.appendChild(list);
+        pane.appendChild(moreBtn);
+        applyFilter();
     }
 
     // 새 글 확인 상태 줄 + [지금 새 글 확인]
@@ -422,11 +460,11 @@
                     + '책마다 폴더 하나에 받습니다. 예전에 작가 폴더에 바로 받은 책은 프로그램을 다시 켤 때 한 번 다시 받아 책 폴더로 옮깁니다.' })),
             h('div', { class: 'field' }, h('span', { class: 'field-label', text: '새 글 자동 받기' }),
                 h('div', { class: 'toolbar' }, h('label', { class: 'check' }, autoIn, ' 받은 연재 중 브런치북에 새 글이 오르면 자동으로 받기'), hoursSel),
-                h('span', { class: 'field-hint', text: '정한 간격마다 받은 목록의 연재 중인 브런치북을 확인해, 발행된 회차가 늘었으면 새 회차까지 담아 다시 받아 덮어씁니다 '
+                h('span', { class: 'field-hint', text: '정한 간격마다 오늘 요일 연재 목록(아래에서 켠 요일)에서 새 글을 먼저 찾고, 받은 목록의 연재 중인 브런치북은 나눠서 하루에 한 번 이상 확인해, 발행된 회차가 늘었으면 새 회차까지 담아 다시 받아 덮어씁니다 '
                     + '(저장 폴더가 보관함 안이면 BookOasis 스캔도 다시). 책마다 [받은 목록 > 자동 받기]로 끌 수 있고, 완결된 책은 확인하지 않습니다.' })),
             h('div', { class: 'field' }, h('span', { class: 'field-label', text: '요일 연재 새 책도 자동으로 받기' }),
                 h('div', { class: 'toolbar' }, dayIns.map(([, label, el]) => h('label', { class: 'check' }, el, ` ${label}`))),
-                h('span', { class: 'field-hint', text: '고른 요일은 새 글 확인 때 그 요일 연재 목록도 훑어, 아직 받지 않은 브런치북(그날 새로 시작한 연재 포함)을 받습니다. '
+                h('span', { class: 'field-hint', text: '고른 요일은 새 글 확인 때 그 요일 연재 목록도 훑어, 아직 받지 않은 브런치북(그날 새로 시작한 연재 포함)과 새 글이 오른 책을 받습니다. '
                     + '그 요일 당일과, 자정이 지난 뒤 한 번 더(늦게 오른 글) 확인합니다. [○요일 연재 모두 EPUB으로]를 누르면 그 요일이 켜집니다. 위 "새 글 자동 받기"가 켜져 있어야 동작합니다.' })),
             h('div', { class: 'toolbar' }, save)),
         h('div', { class: 'card' }, h('b', { text: '알아 두기' }),

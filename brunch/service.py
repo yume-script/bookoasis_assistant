@@ -8,20 +8,25 @@
   (brunch/kavita.py, 설정에서 끌 수 있음). 예전(2.55.0까지) 작가 폴더에 바로 받은 책은 한 번 다시 받아 책 폴더로 옮긴다.
 - 저장 폴더가 BookOasis 보관함 안이면 웹툰처럼 드라이브 변경 감시에 넘겨 바로 스캔한다 (gdw/handoff.py).
 - 화면의 [내려받기]로 브라우저에도 받을 수 있다.
-- 새 글 자동 받기: 받은 브런치북(연재 중)을 정해 둔 간격(분 - 10·20·30분 … 기본 6시간)마다 확인해, 발행된 회차가 늘었으면 다시 받아 덮어쓴다.
+- 새 글 자동 받기: 정해 둔 간격(분 - 10·20·30분 … 기본 6시간)마다 확인해, 발행된 회차가 늘었으면 다시 받아 덮어쓴다. 받을 책이 밀려 있어도
+  먼저 오늘 요일 목록(켠 요일)에서 새 글을 찾고, 받은 브런치북(연재 중)은 오래 안 본 것부터 조금씩 나눠 하루에 한 번 이상 본다.
   책마다 [자동 받기]를 끌 수 있고, 완결된 책은 확인하지 않는다.
 설정·기록: DATA_DIR/brunch/ (settings.json, history.json, check.json)
 """
 import importlib.util
 import json
 import logging
+import math
 import os
 import re
 import shutil
 import threading
 import time
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from gdw import config, memtrim
@@ -29,7 +34,7 @@ from gdw import config, memtrim
 from . import epub, fetch, kavita
 
 log = logging.getLogger("brunch")
-MAX_HISTORY = 3000        # (완결작 모두 받기로 수백 권이 될 수 있다)
+OLD_MAX_HISTORY = 3000    # (예전 상한 - 잘린 기록 되살리기에서 씀)
 BULK_MAX_PAGES = 60       # 완결작 모두 받기: 완결 목록을 몇 쪽까지 넘겨 보나
 MAX_IMAGES = 600          # 책 하나에 넣는 그림 수 (넘으면 그 뒤 그림은 뺀다)
 _LOCK = threading.RLock()
@@ -43,6 +48,10 @@ DEFAULT_CHECK_MIN = 360
 FIRST_CHECK_DELAY = 120   # 켠 뒤 처음 확인까지 (시작을 무겁게 하지 않게)
 JOB_RETRY_MIN = (5, 20, 60)   # 받기가 잠깐의 문제(연결·429·5xx)로 실패하면 이만큼(분) 뒤에 다시 - 횟수도 이만큼
 MAX_EP_TRIES = 3          # 빠진 회차를 다시 받아 보는 횟수 (넘으면 그 회차는 빼고 '최신'으로 본다)
+SWEEP_MIN = 100           # 새 글 자동 확인 한 번에 책 페이지를 열어 볼 권수 (적어도)
+SWEEP_MAX_FAILS = 5       # 연결 문제가 이만큼 이어지면 이번 확인은 그만 (브런치가 멈춘 동안 받기까지 오래 막지 않게)
+AUTO_AGAIN_SEC = 6 * 3600   # 요일 연재 자동 받기: 같은 글을 다시 넣지 않는 시간(초)
+_AUTO_SEEN = {}           # {"user_id/article_no": 넣은 시각}
 
 
 class ApiError(Exception):
@@ -73,11 +82,14 @@ def _read_json(path, default):
         return default
 
 
-def _write_json(path, data):
+def _write_json(path, data, indent=1):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
+        if indent is not None:
+            json.dump(data, f, ensure_ascii=False, indent=indent)
+        else:
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(tmp, path)
 
 
@@ -159,6 +171,18 @@ def target_path(settings, author, title):
     return os.path.join(folder, name, name + ".epub")
 
 
+def _final_path(settings, meta, key):
+    """같은 제목의 다른 책이 서로 덮어쓰지 않게: 다른 key 기록이 쓰는 경로면 제목에 작가를 덧붙인다"""
+    p = target_path(settings, meta["author"], meta["title"])
+    norm = os.path.normpath(p)
+    with _LOCK:
+        conflict = any(h.get("key") != key and os.path.normpath(h.get("file") or "") == norm
+                       for h in load_history())
+    if conflict:
+        return target_path(settings, meta["author"], "%s (%s)" % (meta["title"], meta["author"] or key.partition(":")[2]))
+    return p
+
+
 LAYOUT = 2   # 2.56.0부터 책마다 폴더 (history의 layout이 이보다 작으면 예전 위치)
 
 
@@ -199,7 +223,23 @@ def _remember(entry):
             entry["auto"] = old["auto"]
         hist = [h for h in hist if h.get("key") != entry["key"]]
         hist.insert(0, entry)
-        _write_json(_history_path(), hist[:MAX_HISTORY])
+        _write_json(_history_path(), hist, indent=None)
+
+
+def _update_entries(changes):
+    """여러 기록을 한 번에 갱신 (파일 읽기·쓰기 한 번, _LOCK 안에서)"""
+    if not changes:
+        return
+    with _LOCK:
+        hist = load_history()
+        updated = False
+        for h in hist:
+            hid = h.get("id")
+            if hid in changes:
+                h.update(changes[hid])
+                updated = True
+        if updated:
+            _write_json(_history_path(), hist, indent=None)
 
 
 def _update_entry(hid, **fields):
@@ -208,7 +248,7 @@ def _update_entry(hid, **fields):
         for h in hist:
             if h.get("id") == hid:
                 h.update(fields)
-                _write_json(_history_path(), hist)
+                _write_json(_history_path(), hist, indent=None)
                 return h
     return None
 
@@ -245,42 +285,77 @@ def _gave_up(h):
     return {int(k) for k, n in (h.get("failed_ids") or {}).items() if int(n or 0) >= MAX_EP_TRIES}
 
 
-def check_now(reason="자동"):
-    """받은 연재 중 브런치북을 모두 확인해 새 회차가 있으면 다시 받기 대기열에. 반환: 새 글이 있는 책 수"""
+def _checked_fields(h, book, new):
+    """새 글 확인 후 기록에 반영할 필드 계산"""
+    fields = {"checked_at": _now(), "check_error": "", "published": len(book["episodes"]),
+              "latest_title": (book["episodes"][-1].get("title") or "") if book["episodes"] else ""}
+    if h.get("failed_ids"):   # 목차에서 사라진 회차는 더 다시 받아 볼 것이 없다
+        ids = {str(e["article_no"]) for e in book["episodes"]}
+        fields["failed_ids"] = {k: v for k, v in h["failed_ids"].items() if str(k) in ids}
+    if book.get("status") == "COMPLETE" and not new:
+        fields["status"] = "COMPLETE"   # 완결됐고 다 받았으면 더 확인하지 않는다
+    # 회차 번호를 모르는 기록(예전 기록·되살린 기록)은 회차 수가 맞으면 번호를 채운다
+    if not new and not h.get("episode_ids") and not h.get("skipped"):
+        fields["episode_ids"] = [int(e["article_no"]) for e in book["episodes"]]
+        fields["episode_keys"] = ["%s/%s" % (e.get("user_id") or "", int(e["article_no"])) for e in book["episodes"]]
+    return fields
+
+
+def _sweep_limit():
+    """새 글 자동 확인 한 번에 볼 권수: 하루에 모든 책을 한 번 이상 보게 나눈다"""
+    watched_count = sum(1 for x in load_history() if watched(x))
+    minutes = load_settings()["check_minutes"]
+    return max(SWEEP_MIN, math.ceil(watched_count * minutes / 1440))
+
+
+def check_now(reason="자동", limit=None):
+    """오늘 요일 목록(금방 끝난다)을 먼저 훑고, 받은 연재 중 브런치북을 오래 안 본 것부터 limit권(없으면 모두) 확인해
+    새 회차가 있으면 다시 받기 대기열에. 반환: 새 글이 있는 책 수.
+    예전에는 책 수천 권을 다 열어 본 뒤에야 요일 목록을 봐서 한 번에 한 시간쯤 걸리고 그동안 받기도 멈췄다"""
     if _STATE["checking"]:
         return 0
     _STATE["checking"] = True
     found = 0
+    changes = {}
     try:
         c = _client()
-        for h in [x for x in load_history() if watched(x)]:
+        new_books, days_state = _check_days(c)
+        to_check = [x for x in load_history() if watched(x)]
+        to_check.sort(key=lambda x: str(x.get("checked_at") or ""))
+        if limit is not None and limit > 0:
+            to_check = to_check[:limit]
+        fails = 0
+        for h in to_check:
             address = h["key"].partition(":")[2]
             try:
                 book = c.book(address)
-            except fetch.BrunchError as e:
+            except Exception as e:  # noqa: BLE001 - 책 하나가 확인 전체를 멈추지 않게
                 log.info("브런치 새 글 확인 실패 (%s): %s", h.get("title"), e)
-                _update_entry(h["id"], checked_at=_now(), check_error=str(e))
-                continue
-            new = _has_new(h, book)
-            # 받은 목록에 보일 "브런치에 발행된 회차 수 / 마지막 회차" (EPUB에 다 들었는지)
-            fields = {"checked_at": _now(), "check_error": "", "published": len(book["episodes"]),
-                      "latest_title": (book["episodes"][-1].get("title") or "") if book["episodes"] else ""}
-            if h.get("failed_ids"):   # 목차에서 사라진 회차는 더 다시 받아 볼 것이 없다
-                ids = {str(e["article_no"]) for e in book["episodes"]}
-                fields["failed_ids"] = {k: v for k, v in h["failed_ids"].items() if str(k) in ids}
-            if book.get("status") == "COMPLETE" and not new:
-                fields["status"] = "COMPLETE"   # 완결됐고 다 받았으면 더 확인하지 않는다
-            _update_entry(h["id"], **fields)
-            if new:
-                found += 1
-                log.info("브런치 새 글: %s (발행 %d화) - 다시 받습니다", book["title"], len(book["episodes"]))
-                enqueue("book", address, book["title"], auto=True)
-        new_books, days_state = _check_days(c)
+                changes[h["id"]] = {"checked_at": _now(), "check_error": str(e)}
+                fails = fails + 1 if getattr(e, "transient", False) else 0
+                if fails >= SWEEP_MAX_FAILS:
+                    log.warning("브런치에 연결이 잘 안 되어 책 확인을 다음으로 미룹니다")
+                    break
+            else:
+                fails = 0
+                new = _has_new(h, book)
+                changes[h["id"]] = _checked_fields(h, book, new)
+                if new:
+                    found += 1
+                    log.info("브런치 새 글: %s (발행 %d화) - 다시 받습니다", book["title"], len(book["episodes"]))
+                    enqueue("book", address, book["title"], auto=True)
+            if len(changes) >= 20:   # (기록 파일이 커서 한 권마다 쓰지 않는다)
+                _update_entries(changes)
+                changes.clear()
         _write_json(_check_path(), {"last": time.time(), "found": found + new_books, "new_books": new_books,
                                     "reason": reason, "days": days_state})
         found += new_books
     finally:
-        _STATE["checking"] = False
+        try:
+            if changes:
+                _update_entries(changes)
+        finally:
+            _STATE["checking"] = False
     return found
 
 
@@ -297,6 +372,8 @@ def _pub_day(ms):
 
 
 def _check_due(started):
+    if _STATE["checking"]:
+        return False
     s = load_settings()
     if not s["auto_check"] or time.time() - started < FIRST_CHECK_DELAY:
         return False
@@ -398,7 +475,15 @@ def _loop(stop_event):
         migrate_layout()
     except Exception as e:  # noqa: BLE001
         log.warning("브런치 책 폴더 옮기기 실패: %s", e)
+    threading.Thread(target=_recover, args=(stop_event,), name="brunch-recover", daemon=True).start()
     while not (stop_event and stop_event.is_set()):
+        if _check_due(started):   # 받을 책이 밀려 있어도 확인은 제때 (예전에는 대기열이 빌 때까지 미뤘다)
+            try:
+                check_now(limit=_sweep_limit())
+            except Exception as e:  # noqa: BLE001
+                log.warning("브런치 새 글 확인 실패: %s", e)
+                days = check_state().get("days") or {}
+                _write_json(_check_path(), {"last": time.time(), "found": 0, "error": str(e), "days": days})
         job = None
         with _LOCK:
             now = time.time()
@@ -407,13 +492,6 @@ def _loop(stop_event):
                 job["state"] = "running"
                 job["started"] = now
         if not job:
-            if _check_due(started):
-                try:
-                    check_now()
-                except Exception as e:  # noqa: BLE001
-                    log.warning("브런치 새 글 확인 실패: %s", e)
-                    _write_json(_check_path(), {"last": time.time(), "found": 0, "error": str(e)})
-                continue
             _WAKE.wait(30)
             _WAKE.clear()
             continue
@@ -534,14 +612,31 @@ def _have_all(key):
     return bool(h and h.get("status") == "COMPLETE" and h.get("file") and os.path.isfile(h["file"]) and not _retryable(h))
 
 
+_INDEX = {"stamp": None, "value": (set(), {})}
+
+
+def _history_index():
+    """(담은 회차 {"작가/번호"}, {책 제목: [기록]}) - 목록 한 쪽마다 큰 기록 파일을 다시 읽지 않게 파일이 바뀔 때만 만든다"""
+    with _LOCK:
+        try:
+            st = os.stat(_history_path())
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            stamp = None
+        if stamp is None or stamp != _INDEX["stamp"]:
+            by_key, by_title = set(), {}
+            for h in load_history():
+                if h.get("kind") == "book":
+                    by_key.update(h.get("episode_keys") or [])
+                    by_title.setdefault(str(h.get("title") or "").strip(), []).append(h)
+            _INDEX.update(stamp=stamp, value=(by_key, by_title))
+        return _INDEX["value"]
+
+
 def epub_state(items):
     """연재 목록의 글마다 EPUB에 담겼는지: done(이 회차까지 EPUB에 있음) / old(책은 받았지만 이 회차는 아직) /
     queued(받는 중·대기) / ""(받지 않은 책). 회차 번호(작가/번호)로, 예전 기록은 책 제목+번호로 맞춘다"""
-    hist = [h for h in load_history() if h.get("kind") == "book"]
-    by_key, by_title = set(), {}
-    for h in hist:
-        by_key.update(h.get("episode_keys") or [])
-        by_title.setdefault(str(h.get("title") or "").strip(), []).append(h)
+    by_key, by_title = _history_index()
     with _LOCK:
         busy = {j["title"] for j in _JOBS if j["state"] in ("queued", "running") and j.get("title")}
     for it in items:
@@ -600,22 +695,32 @@ def bulk_complete(day="COMPLETE"):
 def _collect_day(c, day, st, auto=False):
     """그 목록(요일 연재·완결)을 끝까지 넘겨 보며 아직 받지 않았거나 새 회차가 EPUB에 없는 책을 대기열에 (st에 진행)"""
     nxt, books = None, set()
+    auto_off = set()
+    if auto:
+        for k in [k for k, t in _AUTO_SEEN.items() if time.time() - t > AUTO_AGAIN_SEC]:
+            _AUTO_SEEN.pop(k, None)
+        auto_off = {(str(h.get("title") or "").strip(), str(h.get("author") or "").strip())
+                    for h in load_history() if h.get("auto") is False}
     while st["pages"] < BULK_MAX_PAGES:
         res = c.list(day, "", nxt)
         st["pages"] += 1
         for it in epub_state([x for x in res["items"] if x.get("url")]):
             title = it.get("book_title") or ""
+            author = it.get("author") or ""
             # 제목이 같은 다른 작가의 책을 놓치지 않게 (제목, 작가)로
-            if (title, it.get("author") or "") in books:
+            if (title, author) in books:
                 continue
-            books.add((title, it.get("author") or ""))
+            books.add((title, author))
             st["seen"] += 1
             if it["epub"] in ("done", "queued"):
                 st["skipped"] += 1
                 continue
-            if auto and it["epub"] == "old":   # 받아 둔 책의 새 회차는 새 글 확인이 맡는다 (자동 받기를 끈 책은 그대로)
-                st["skipped"] += 1
-                continue
+            if auto:   # [자동 받기]를 끈 책, 얼마 전에 넣어 본 글(받지 못하는 글을 확인 때마다 되풀이하지 않게)은 건너뛴다
+                art_key = "%s/%s" % (it["user_id"], it["article_no"])
+                if (title.strip(), author.strip()) in auto_off or art_key in _AUTO_SEEN:
+                    st["skipped"] += 1
+                    continue
+                _AUTO_SEEN[art_key] = time.time()
             enqueue("bookof", (it["user_id"], int(it["article_no"])), title, **({"auto": True} if auto else {}))
             st["queued"] += 1
         nxt = res.get("next_url") or None
@@ -728,6 +833,16 @@ def _run(job):
         if dup or _have_all(job["key"]):
             job["note"] = "이미 받았거나 받는 중이라 건너뜀"
             return
+        h_exist = _entry_by_key(job["key"])
+        if job.get("auto") and h_exist:
+            if h_exist.get("auto") is False:
+                job["note"] = "자동 받기가 꺼져 있어 건너뜀"
+                return
+            b = c.book(job["target"])
+            if not _has_new(h_exist, b):
+                _update_entry(h_exist["id"], **_checked_fields(h_exist, b, False))
+                job["note"] = "새 회차가 없어 건너뜀"
+                return
     if job["kind"] == "book":
         book = c.book(job["target"])
         job["title"] = book["title"]
@@ -774,7 +889,7 @@ def _run(job):
                                 transient=any(not permanent for permanent in failed.values()))
     if cover_url:
         cover = c.get_image(cover_url)
-    final = target_path(settings, meta["author"], meta["title"])
+    final = _final_path(settings, meta, job["key"])
     work = os.path.join(data_dir(), "tmp")
     os.makedirs(work, exist_ok=True)
     local = os.path.join(work, job["id"] + ".epub")
@@ -806,8 +921,13 @@ def _run(job):
     prev = {str(k): int(v or 0) for k, v in ((old or {}).get("failed_ids") or {}).items()}
     failed_ids = {str(k): (MAX_EP_TRIES if permanent else prev.get(str(k), 0) + 1) for k, permanent in failed.items()}
     keys = {int(e["article_no"]): "%s/%s" % (e.get("user_id") or "", int(e["article_no"])) for e in eps}
-    if old and old.get("file"):   # 예전 위치(예전 작가 폴더·바뀐 제목)에 받은 파일은 치운다
-        _remove_book_file(old["file"], keep=final)
+    if old and old.get("file"):   # 예전 위치(예전 작가 폴더·바뀐 제목)에 받은 파일은 다른 기록이 쓰지 않을 때만 치운다
+        old_norm = os.path.normpath(old["file"])
+        with _LOCK:
+            shared = any(h.get("key") != job["key"] and os.path.normpath(h.get("file") or "") == old_norm
+                         for h in load_history())
+        if not shared:
+            _remove_book_file(old["file"], keep=final)
     # 덮어쓴 책은 '수정'으로 넘긴다 - '추가'로 넘기면 같은 경로가 이미 BookOasis에 있어 '이미 등록된 파일'로 건너뛰어
     # 새 회차가 반영되지 않았다
     scan = _handoff(final, action="edit" if replaced else "create")
@@ -881,13 +1001,118 @@ def _handoff(path, action="create"):
         return False
 
 
+# ── 잘린 기록 되살리기 ──
+def _recovered_path():
+    return os.path.join(data_dir(), "recovered.json")
+
+
+def _read_epub_entry(path):
+    """우리가 만든 EPUB에서 받은 목록 기록을 다시 만든다 (우리 것이 아니면 None, 읽지 못하면 예외).
+    회차 번호는 EPUB에 없어 비워 둔다 - 다음 새 글 확인이 회차 수로 비교해 채운다"""
+    dc = "{http://purl.org/dc/elements/1.1/}"
+    with zipfile.ZipFile(path) as zf:
+        names = zf.namelist()
+        if "OEBPS/content.opf" not in names:
+            return None
+        root = ET.fromstring(zf.read("OEBPS/content.opf"))
+    text = {k: (root.findtext(".//" + dc + k) or "").strip() for k in ("identifier", "title", "creator", "source")}
+    m = re.match(r"brunch:((book):([A-Za-z0-9_-]+)|(article):[^/\s]+/\d+)$", text["identifier"])
+    if not m:
+        return None
+    kind = m.group(2) or m.group(4)
+    chapters = sum(1 for n in names if re.match(r"OEBPS/text/ch\d+\.xhtml$", n))
+    st = os.stat(path)
+    return {"id": uuid.uuid4().hex[:12], "key": m.group(1), "kind": kind, "title": text["title"], "author": text["creator"],
+            "url": text["source"], "chapters": chapters, "restricted": 0, "skipped": [], "status": "",
+            "images": sum(1 for n in names if n.startswith("OEBPS/text/images/img")),
+            "file": path, "file_name": os.path.basename(path), "size": st.st_size, "scan": True,
+            "at": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"), "checked_at": "",
+            "episode_ids": [], "episode_keys": [], "episode_dates": {}, "failed_ids": {}, "auto": kind == "book",
+            "published": chapters, "latest_title": "", "first_published": "", "last_published": "",
+            "yaml": os.path.isfile(os.path.join(os.path.dirname(path), kavita.YAML_NAME)), "layout": LAYOUT}
+
+
+def _book_files(settings):
+    """저장 폴더의 <폴더>/<폴더 이름>.epub 경로들 (파일이 있는지는 보지 않는다 - 원격 폴더라 읽을 때 한 번에)"""
+    folders = [save_root(settings)]
+    if settings["by_author"]:
+        folders = [d.path for d in os.scandir(folders[0]) if d.is_dir()]
+    return [os.path.join(d.path, d.name + ".epub") for f in folders for d in os.scandir(f) if d.is_dir()]
+
+
+def _add_recovered(entries):
+    """받은 목록 맨 뒤에 붙인다 (그 사이 다시 받은 책은 그대로). 반환: 붙인 수"""
+    with _LOCK:
+        hist = load_history()
+        keys, n = {h.get("key") for h in hist}, 0
+        for e in entries:
+            if e["key"] not in keys:
+                keys.add(e["key"])
+                hist.append(e)
+                n += 1
+        if n:
+            _write_json(_history_path(), hist, indent=None)
+    return n
+
+
+def recover_dropped(stop_event=None):
+    """예전 상한(3000권)에 밀려 받은 목록에서 빠진 책을 저장 폴더의 EPUB을 읽어 한 번 되살린다 (빠진 책은 새 글을 확인하지 않았다).
+    다 하면 recovered.json을 남겨 다시 하지 않고, 꺼지거나 읽지 못한 책이 있으면 다음에 켤 때 남은 것만 이어서 한다. 반환: 되살린 수"""
+    if os.path.isfile(_recovered_path()):
+        return 0
+    hist = load_history()
+    if len(hist) < OLD_MAX_HISTORY:   # 상한에 닿은 적이 없다
+        _write_json(_recovered_path(), {"at": time.time(), "count": 0})
+        return 0
+    known = {os.path.normpath(h["file"]) for h in hist if h.get("file")}
+    try:
+        todo = [p for p in _book_files(load_settings()) if os.path.normpath(p) not in known]
+    except OSError as e:
+        log.warning("브런치 받은 목록 되살리기: 저장 폴더를 읽지 못했습니다: %s", e)
+        return 0
+    log.info("브런치: 받은 목록에서 빠진 책 폴더 %d개를 읽어 되살립니다", len(todo))
+    count, failed = 0, 0
+    ex = ThreadPoolExecutor(4, thread_name_prefix="brunch-recover")
+    try:
+        for i in range(0, len(todo), 40):   # 조금씩 맡겨 꺼질 때 바로 멈추게
+            if stop_event and stop_event.is_set():
+                return count
+            got = []
+            for path, fut in [(p, ex.submit(_read_epub_entry, p)) for p in todo[i:i + 40]]:
+                try:
+                    entry = fut.result()
+                except FileNotFoundError:   # EPUB이 없는 폴더
+                    continue
+                except Exception as e:  # noqa: BLE001
+                    failed += 1
+                    log.info("브런치 EPUB을 읽지 못했습니다 (%s): %s", path, e)
+                    continue
+                if entry:
+                    got.append(entry)
+            count += _add_recovered(got)
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    if not failed:
+        _write_json(_recovered_path(), {"at": time.time(), "count": count})
+    log.info("브런치: 받은 목록에서 빠졌던 책 %d권을 되살렸습니다%s", count,
+             " (읽지 못한 %d권은 다음에 켤 때 다시)" % failed if failed else "")
+    return count
+
+
+def _recover(stop_event):
+    try:
+        recover_dropped(stop_event)
+    except Exception as e:  # noqa: BLE001
+        log.warning("브런치 받은 목록 되살리기 실패: %s", e)
+
+
 # ── 화면 API ──
-def _state():
+def _state(history=True):
     s = load_settings()
     chk = check_state()
     last = float(chk.get("last") or 0)
     return {"success": True, "settings": s, "root": save_root(s), "env_root": config.env("BRUNCH_DOWNLOAD_ROOT", "").strip(),
-            "jobs": _public_jobs(), "history": _public_history(), "check_minutes": list(CHECK_MINUTES), "bulk": dict(_BULK),
+            "jobs": _public_jobs(), "history": _public_history() if history else [], "check_minutes": list(CHECK_MINUTES), "bulk": dict(_BULK),
             "check": {"last": last, "next": (last + s["check_minutes"] * 60) if (s["auto_check"] and last) else 0,
                       "found": chk.get("found", 0), "error": chk.get("error", ""), "running": _STATE["checking"]}}
 
@@ -926,7 +1151,7 @@ def api_get(path, query):
     c = _client()
     try:
         if path == "/api/brunch":
-            return _state()
+            return _state(history=query.get("history") != "0")   # history=0: 받기 진행만 (2초마다 묻는 것이라 가볍게)
         if path == "/api/brunch/list":
             res = c.list(query.get("day", "MONDAY"), query.get("sort", ""), query.get("next") or None)
             # (캐시한 목록을 고치지 않게 글마다 복사해서 EPUB 상태를 붙인다)
