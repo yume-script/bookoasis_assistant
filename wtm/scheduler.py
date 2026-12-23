@@ -270,6 +270,9 @@ def _waitfree_once(cfg):
     from . import daily_plan
     if daily_plan.enabled(cfg) and cfg.get("KAKAO_ENABLE") and cfg.get("KAKAO_USE_WAITFREE"):
         daily_plan.current(cfg, log=_ss.append_log)   # 계획 시각(기본 0시)이 지나면 오늘 하루 계획을 새로 짠다
+    from . import kakao_api
+    if kakao_api.encrypted_recently():
+        return False   # 카카오가 본문을 암호화해 보내는 동안은 대여권을 써도 받을 수 없다 (하루 뒤 다시 시도)
     if not kakao_pipeline.waitfree_due_titles(cfg):
         return False
     # 작업이 없으면 잠금을 잡아 화면에 '기다무 대여권 사용'으로 보이게, 다른 작업 중이면 잠금 없이 같이 돈다
