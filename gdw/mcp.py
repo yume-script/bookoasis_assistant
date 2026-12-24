@@ -204,8 +204,10 @@ def _call(name, args, mods, svc):
         if svc is None:
             raise ToolError("드라이브 변경 감시가 꺼져 있습니다 (GDW_ENABLED).")
         if name == "gdw_status":
+            from . import auth
             data = _check(svc.dispatch("status", {}))
             data.pop("success", None)
+            data["users"] = auth.online_count()      # 지금 접속 중인 사용자 수
             return data
         if name == "gdw_events":
             limit = min(200, max(1, int(args.get("limit") or 30)))
