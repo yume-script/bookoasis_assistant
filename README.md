@@ -21,6 +21,7 @@ BookOasis 플러그인으로 쓰던 세 가지를 **BookOasis 밖에서 따로 �
 | 📦 [가상환경(venv) 설치](docs/install-venv.md) | **권장.** 패키지 설치 → `.env` → 점검·실행 → systemd 서비스 → 업데이트·백업·문제 해결 |
 | 🐳 [도커 설치](docs/install-docker.md) | Docker Compose로 설치 → `.env`·볼륨(같은 경로 마운트) → 업데이트·백업·문제 해결 |
 | ⚙️ [설정 가이드](docs/setup-guide.md) | 화면 그림과 함께: 웹툰 다운로더(저장 경로·쿠키), 드라이브 변경 감시(rclone·감시 폴더·Plex), 전체 설정 |
+| 🔗 [구글 드라이브 링크 보관함](docs/gdrive-link-library.md) | 북오아시스에 공유 폴더 링크를 보관함으로 등록: 서버 준비 → 등록 → 첫 스캔 → 자동 스캔 → 문제 해결 |
 
 ## 왜 독립형인가 (플러그인과 달라진 점)
 
