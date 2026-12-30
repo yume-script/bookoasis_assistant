@@ -184,23 +184,17 @@
     applyTheme();
   }
 
-  // ── 로고 / 파비콘: YMPlayer 아이콘에서 재생(▷) 대신 'P' ──
+  // ── 로고 / 파비콘: 초승달 + 'P'. 로고는 강조색을 따르고, 파비콘은 이 앱의 고유색(보라)으로 고정해 다른 앱 탭과 구분한다 ──
   var LOGO_INNER = '<rect class="logo-bg" width="64" height="64" rx="15"/>' +
-    '<circle class="logo-ink" cx="27" cy="33" r="19"/><circle class="logo-bg" cx="37" cy="26" r="15.5"/>' +
-    '<text class="logo-ink logo-p" x="37.6" y="27" text-anchor="middle" dominant-baseline="central">P</text>';
+    '<circle class="logo-ink" cx="23" cy="37" r="17"/><circle class="logo-bg" cx="33" cy="29" r="14.5"/>' +
+    '<path class="logo-ink" style="stroke:var(--accent);stroke-width:7;stroke-linejoin:round;paint-order:stroke" d="M52.2 22.7Q52.2 25 51.1 26.7Q50.1 28.5 48.2 29.5Q46.3 30.5 43.6 30.5H37.8V38.7H32.9V15.3H43.4Q47.6 15.3 49.9 17.2Q52.2 19.2 52.2 22.7ZM47.2 22.8Q47.2 19.1 42.9 19.1H37.8V26.7H43Q45.1 26.7 46.2 25.7Q47.2 24.7 47.2 22.8Z"/>';
   var BRAND_HTML = '<i>B</i>ook<i>O</i>asis<i>A</i>ssistant';
-  var ACCENT_HEX = { amber: ['#e5a00d', '#141517'], blue: ['#3b82f6', '#ffffff'], green: ['#22c55e', '#06200f'],
-    purple: ['#a855f7', '#ffffff'], red: ['#ef4444', '#ffffff'], pink: ['#ec4899', '#ffffff'], teal: ['#14b8a6', '#032420'] };
-  function setFavicon() {  // 브라우저 탭 아이콘도 지금 강조색으로
-    var c = ACCENT_HEX[mine.accent || defaults.accent] || ACCENT_HEX.amber;
-    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="' + c[0] + '"/>' +
-      '<circle cx="27" cy="33" r="19" fill="' + c[1] + '"/><circle cx="37" cy="26" r="15.5" fill="' + c[0] + '"/>' +
-      '<text x="37.6" y="27" text-anchor="middle" dominant-baseline="central" font-family="Arial,Helvetica,sans-serif" ' +
-      'font-weight="900" font-size="22" fill="' + c[1] + '">P</text></svg>';
+  var FAVICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#8b3fd9"/><circle cx="23" cy="37" r="17" fill="#fff"/><circle cx="33" cy="29" r="14.5" fill="#8b3fd9"/><path d="M52.2 22.7Q52.2 25 51.1 26.7Q50.1 28.5 48.2 29.5Q46.3 30.5 43.6 30.5H37.8V38.7H32.9V15.3H43.4Q47.6 15.3 49.9 17.2Q52.2 19.2 52.2 22.7ZM47.2 22.8Q47.2 19.1 42.9 19.1H37.8V26.7H43Q45.1 26.7 46.2 25.7Q47.2 24.7 47.2 22.8Z" fill="#fff" stroke="#8b3fd9" stroke-width="7" stroke-linejoin="round" paint-order="stroke"/></svg>';
+  function setFavicon() {
     var link = document.querySelector('link[rel="icon"]');
     if (!link) { link = document.createElement('link'); link.rel = 'icon'; document.head.appendChild(link); }
     link.type = 'image/svg+xml';
-    link.href = 'data:image/svg+xml,' + encodeURIComponent(svg);
+    link.href = 'data:image/svg+xml,' + encodeURIComponent(FAVICON_SVG);
   }
   applyTheme();
 
